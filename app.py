@@ -13,6 +13,20 @@ import streamlit as st
 from src.analytics import control_profile, control_snapshot, first_kill_summary
 from src.awpy_adapter import load_normalized_bundle
 from src.economy import ECONOMY_LABEL_ZH, ECONOMY_LABELS, classify_team_economy
+from src.i18n import (
+    LANGUAGE_LABELS,
+    LANGUAGES,
+    is_english,
+    formation,
+    get_language,
+    bilingual_formatter,
+    label,
+    label_formatter,
+    normalize_language,
+    player_text,
+    set_language,
+    t,
+)
 from src.loadout_timeline import loadout_payload_for_round
 from src.map_geometry import project_frame, radar_image_path
 from src.replay import (
@@ -63,13 +77,13 @@ UTILITY_COLORS = {
 WEAPON_NAMES = {
     "ak47": "AK-47",
     "awp": "AWP",
-    "deagle": "沙漠之鹰",
-    "elite": "双持贝瑞塔",
+    "deagle": t('沙漠之鹰'),
+    "elite": t('双持贝瑞塔'),
     "famas": "FAMAS",
     "fiveseven": "Five-SeveN",
     "galilar": "Galil AR",
     "glock": "Glock-18",
-    "knife_m9_bayonet": "M9 刺刀",
+    "knife_m9_bayonet": t('M9 刺刀'),
     "m4a1": "M4A4",
     "m4a1_silencer": "M4A1-S",
     "mp7": "MP7",
@@ -125,6 +139,19 @@ _COVERAGE_TIER_LABELS = {
     "exploratory": "探索样本",
     "insufficient": "样本不足",
 }
+#: Coverage tiers are a display vocabulary, so they go through the label table
+#: rather than the sentence catalog: the tier code stays the lookup key.
+_COVERAGE_TIER_LABELS_EN = {
+    "standard": "standard sample",
+    "exploratory": "exploratory sample",
+    "insufficient": "insufficient sample",
+}
+
+
+def coverage_tier_label(tier: str) -> str:
+    """Human label for a coverage tier, in the active language."""
+    table = _COVERAGE_TIER_LABELS_EN if is_english() else _COVERAGE_TIER_LABELS
+    return table.get(tier, t('待评估') if is_english() else "待评估")
 
 
 def _research_team_key(team: object) -> str:
@@ -139,8 +166,19 @@ def _research_profile_label(profile: dict[str, str | int]) -> str:
     matches = int(profile["match_count"])
     tier = str(profile.get("coverage_tier", ""))
     if tier:
-        return f"{team} · {matches} 场 · {_COVERAGE_TIER_LABELS.get(tier, tier)}"
+        return t('{} · {} 场 · {}', team, matches, coverage_tier_label(tier))
     return f"{team} · {profile['season']}"
+
+
+def _profile_formatter(profiles: list[dict[str, str | int]]):
+    """Build the selector labels once, in the language of this run.
+
+    The labels are resolved here rather than inside ``format_func`` because
+    Streamlit re-evaluates ``format_func`` outside the script thread when it
+    resolves the widget index; reading the active language there would answer in
+    the wrong language (and raise ``ValueError: ... is not in list``).
+    """
+    return {str(profile["id"]): _research_profile_label(profile) for profile in profiles}
 
 
 def available_research_profiles() -> tuple[dict[str, str | int], ...]:
@@ -245,8 +283,17 @@ def fmt_time(seconds: float) -> str:
     return f"{value // 60}:{value % 60:02d}"
 
 
-def render_dark_table(frame: pd.DataFrame) -> None:
-    """Render small evidence tables without relying on a canvas data grid."""
+def render_dark_table(frame: pd.DataFrame, *, translate_headers: bool = True) -> None:
+    """Render small evidence tables without relying on a canvas data grid.
+
+    Columns are named in Chinese so the surrounding data code keeps one stable
+    vocabulary; headers and cell values are translated here, which covers every
+    table built from a ``rename(columns=...)`` without touching those mappings.
+    """
+    if is_english():
+        if translate_headers:
+            frame = frame.rename(columns={column: label(str(column)) for column in frame.columns})
+        frame = frame.map(lambda cell: label(cell) if isinstance(cell, str) else cell)
     table = frame.fillna("—").to_html(
         index=False,
         border=0,
@@ -258,8 +305,8 @@ def render_dark_table(frame: pd.DataFrame) -> None:
 
 def zone_label_for_side(zone: str, side: str) -> str:
     if zone == "OTHER":
-        return "匪家" if side == "T" else "警家"
-    return ZONE_LABEL.get(zone, zone)
+        return t('匪家') if side == "T" else t('警家')
+    return label(ZONE_LABEL.get(zone, zone))
 
 
 def zone_sequence_label(sequence: str, side: str) -> str:
@@ -270,6 +317,10 @@ def zone_sequence_label(sequence: str, side: str) -> str:
 
 ECONOMY_FILTER_OPTIONS = [ECONOMY_LABEL_ZH[label] for label in ECONOMY_LABELS
                           if label not in ("mixed", "unknown")]
+
+#: Economy filter labels are built where the language is known (see the
+#: interface-language block below), then used by the comparison sidebar.
+ECONOMY_FILTER_LABELS: dict[str, str] = {}
 
 _ECONOMY_TO_ENGLISH = {v: k for k, v in ECONOMY_LABEL_ZH.items()}
 
@@ -285,7 +336,7 @@ _OBSERVATION_SECONDS: dict[str, int] = {
 
 def _obs_label(economy_label: str | None) -> str:
     sec = _OBSERVATION_SECONDS.get(economy_label, 20)
-    return f"{sec} 秒"
+    return t('{} 秒', sec)
 
 
 _INVENTORY_SKIP = {    "knife", "karambit", "m9 bayonet", "butterfly knife", "bayonet",
@@ -298,7 +349,7 @@ _INVENTORY_SKIP = {    "knife", "karambit", "m9 bayonet", "butterfly knife", "ba
 
 def jump_to_replay(round_num: int, second: float) -> None:
     """Widget callback: reopen a finding at its exact radar evidence."""
-    st.session_state["_pending_screen"] = "回放"
+    st.session_state["_pending_screen"] = t('回放')
     st.session_state["selected_round"] = int(round_num)
     st.session_state[f"time_r{int(round_num)}"] = int(round(float(second)))
 
@@ -309,7 +360,7 @@ def jump_to_series_replay(bundle_path: str, round_num: int) -> None:
     st.session_state.pop("manual_replay_bundle", None)
     # Navigation is applied before the next run's radio widget is created;
     # Streamlit otherwise rejects changing a widget key after instantiation.
-    st.session_state["_pending_screen"] = "回放"
+    st.session_state["_pending_screen"] = t('回放')
     st.session_state["selected_round"] = int(round_num)
     st.session_state[f"time_r{int(round_num)}"] = 0
 
@@ -398,7 +449,7 @@ def replay_figure(
                         symbol="circle-open",
                         line=dict(width=2, color=color),
                     ),
-                    hovertemplate="<b>%{customdata[0]}落点</b><br>%{customdata[1]} · %{customdata[2]}<br>%{customdata[3]:.1f} 秒<extra></extra>",
+                    hovertemplate=t('<b>%{customdata[0]}落点</b><br>%{customdata[1]} · %{customdata[2]}<br>%{customdata[3]:.1f} 秒<extra></extra>'),
                 )
             )
 
@@ -422,7 +473,7 @@ def replay_figure(
                         symbol="x",
                         line=dict(width=3, color=KILL_COLOR),
                     ),
-                    hovertemplate="<b>%{customdata[0]} → %{customdata[1]}</b><br>%{customdata[2]} · %{customdata[3]:.1f} 秒<extra></extra>",
+                    hovertemplate=t('<b>%{customdata[0]} → %{customdata[1]}</b><br>%{customdata[2]} · %{customdata[3]:.1f} 秒<extra></extra>'),
                 )
             )
 
@@ -561,438 +612,7 @@ def round_playback_html(
     payload = playback_payload(round_num, layers, labels, bundle_path, include_loadout=include_loadout)
     payload_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
     start = min(max(float(start_second), 0), float(payload["maximum"]))
-    template = r"""
-<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<style>
-  * { box-sizing: border-box; }
-  html, body { margin: 0; background: #05080d; color: #e9eff7; font-family: Inter, "Microsoft YaHei", sans-serif; overflow-x: hidden; overflow-y: auto; }
-  ::selection { background: rgba(86,226,164,.28); color: #f2fbf6; }
-  * { scrollbar-width: thin; scrollbar-color: #2b3646 transparent; }
-  .shell { width: 100%; padding: 0; }
-  .replay-grid { display: grid; grid-template-columns: minmax(0, 650px); grid-template-areas: 'map'; justify-content: center; width: 100%; margin: 0 auto; }
-  .stage { grid-area: map; position: relative; width: 100%; aspect-ratio: 1; margin: 0; background: #0c121b; border: 1px solid rgba(151,173,203,.16); border-radius: 12px; overflow: hidden; box-shadow: 0 24px 60px -18px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.03); }
-  .stage::before { content: ''; position: absolute; inset: 0 0 auto 0; height: 1px; background: linear-gradient(90deg, rgba(86,226,164,.5), rgba(77,163,255,.2) 45%, transparent 78%); z-index: 2; pointer-events: none; }
-  canvas { display: block; width: 100%; height: 100%; }
-  .badge { position: absolute; top: 10px; left: 10px; padding: 5px 9px; background: rgba(5,8,13,.88); border: 1px solid rgba(151,173,203,.22); border-radius: 5px; color: #dbe3ec; font: 600 11px ui-monospace, Consolas, monospace; font-variant-numeric: tabular-nums; backdrop-filter: blur(6px); }
-  .controls { display: grid; grid-template-columns: auto auto minmax(0,1fr); align-items: center; gap: 8px; width: min(100%, 650px); margin: 10px auto 0; }
-  button { height: 34px; padding: 0 13px; border: 1px solid rgba(151,173,203,.22); border-radius: 7px; background: linear-gradient(180deg,#131f2b,#0e1721); color: #e9eff7; font-weight: 650; cursor: pointer; transition: border-color .14s ease, background .14s ease, transform .14s ease; }
-  button:hover { transform: translateY(-1px); }
-  button:hover, button.active { border-color: rgba(86,226,164,.55); background: linear-gradient(180deg,#182733,#12202b); }
-  button.active { box-shadow: 0 0 0 1px rgba(86,226,164,.18) inset; }
-  .speeds { display: flex; gap: 4px; }
-  .speeds button { padding: 0 9px; color: #8f9bad; font: 600 11px ui-monospace, Consolas, monospace; }
-  .speeds button.active { color: #d9f5e7; }
-  .timeline-panel { min-width: 0; }
-  .timeline-track { position: relative; height: 22px; display: flex; align-items: center; }
-  input[type=range] { position: relative; z-index: 2; width: 100%; height: 6px; margin: 0; appearance: none; border-radius: 999px; background: linear-gradient(to right,#56e2a4 0%,#56e2a4 0%,#28313f 0%,#28313f 100%); cursor: pointer; }
-  input[type=range]::-webkit-slider-thumb { appearance: none; width: 14px; height: 14px; border-radius: 50%; border: 2px solid #e4f6ec; background: #56e2a4; box-shadow: 0 0 0 4px rgba(86,226,164,.16); }
-  .markers { position: absolute; z-index: 3; left: 7px; right: 7px; top: 0; height: 6px; pointer-events: none; }
-  .marker { position: absolute; width: 5px; height: 5px; padding: 0; min-width: 0; border: 0; border-radius: 50%; transform: translateX(-50%); pointer-events: auto; transition: transform .12s ease; }
-  .marker.kill { background: #ff5f65; box-shadow: 0 0 0 2px rgba(255,95,101,.16); }
-  .marker.utility { background: #f0aa3c; box-shadow: 0 0 0 2px rgba(240,170,60,.13); }
-  .marker.kill:hover { background: #ff5f65; transform: translateX(-50%) scale(1.6); }
-  .marker.utility:hover { background: #f0aa3c; transform: translateX(-50%) scale(1.6); }
-  .timeline-meta { display: flex; align-items: center; justify-content: space-between; margin-top: 3px; gap: 12px; font-family: ui-monospace,Consolas,monospace; font-variant-numeric: tabular-nums; }
-  .video-time { color: #eef4fb; font-size: 12px; font-weight: 750; white-space: nowrap; }
-  .video-time .total { color: #78869a; font-weight: 600; }
-  .clock { color: #9eabbc; font-size: 11px; font-weight: 700; white-space: nowrap; }
-  .hint { width: min(100%, 650px); margin: 8px auto 0; color: #596779; font: 10px ui-monospace, Consolas, monospace; text-align: right; }
-
-  /* Dynamic OB HUD — use the otherwise-empty flanks as readable equipment cards. */
-  .hud-col { display: none; flex-direction: column; min-width: 0; border-radius: 10px; overflow: hidden; border: 1px solid rgba(151,173,203,.12); box-shadow: 0 18px 46px -18px rgba(0,0,0,.5); }
-  .replay-grid.hud-visible { grid-template-columns: minmax(250px,.86fr) minmax(460px,700px) minmax(250px,.86fr); grid-template-areas: 't map ct'; gap: 14px; width: min(100%, 1360px); align-items: stretch; }
-  .replay-grid.hud-visible .hud-col { display: flex; }
-  .hud-col.t { grid-area: t; }
-  .hud-col.ct { grid-area: ct; }
-  .hud-col.t { border-left: 3px solid #f0aa3c; }
-  .hud-col.ct { border-right: 3px solid #4da3ff; }
-  .hud-col-header { font: 700 0.68rem ui-monospace,Consolas,monospace; letter-spacing: 0.16em; text-transform: uppercase; padding: 9px 12px; color: #c8d3e0; background: rgba(10,16,24,.95); border-bottom: 1px solid rgba(151,173,203,.16); }
-  .hud-col.t .hud-col-header { color: #ffd48f; }
-  .hud-col.ct .hud-col-header { text-align: right; color: #a9d1ff; }
-  .hud-player { display: flex; flex-direction: column; gap: 4px; padding: 8px 12px; border-bottom: 1px solid rgba(151,173,203,.08); min-height: 66px; justify-content: center; background: linear-gradient(90deg,rgba(18,26,37,.92),rgba(11,16,23,.75)); transition: background .2s ease; }
-  .hud-col.ct .hud-player { background: linear-gradient(270deg,rgba(18,26,37,.92),rgba(11,16,23,.75)); }
-  .hud-player:last-child { border-bottom: none; }
-  .hud-row1 { display: flex; align-items: center; gap: 9px; min-height: 1.35rem; }
-  .hud-row2 { display: flex; align-items: center; gap: 5px; min-height: 1.35rem; flex-wrap: wrap; }
-  .hud-row3 { display: flex; align-items: center; gap: 8px; min-height: 1rem; }
-  .hud-col.ct .hud-row1, .hud-col.ct .hud-row2, .hud-col.ct .hud-row3 { justify-content: flex-end; }
-  .hp-name { font-weight: 800; color: #f3f7fb; font-size: 0.84rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; flex-shrink: 1; min-width: 0; }
-  .hp-weapon { font-weight: 700; color: #d7e1eb; font-size: 0.76rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; max-width: 58%; margin-left: auto; }
-  .hud-col.ct .hp-weapon { margin-left: 0; margin-right: auto; order: -1; }
-  .hud-utility { display: inline-flex; align-items: center; min-height: 19px; padding: 1px 5px; border: 1px solid #303c4c; border-radius: 3px; background: #141c26; color: #dce5ef; font: 700 0.65rem ui-monospace,Consolas,monospace; white-space: nowrap; }
-  .hud-utility.smoke { border-color: #697789; color: #d5dde6; }
-  .hud-utility.flash { border-color: #d7b54a; color: #ffe68a; }
-  .hud-utility.he { border-color: #5e9d78; color: #9ee2b9; }
-  .hud-utility.fire { border-color: #c86e42; color: #ffad7c; }
-  .hud-utility.decoy { border-color: #9271bd; color: #c9a9f4; }
-  .hp-armor, .hp-equip, .hp-account { color: #aeb9c8; font: 0.67rem ui-monospace,Consolas,monospace; white-space: nowrap; }
-  .hp-equip { color: #c5d1df; }
-  .hp-account { color: #8f9bad; margin-left: auto; }
-  .hud-col.ct .hp-account { margin-left: 0; margin-right: auto; }
-  .hud-player.dead { background: rgba(11, 16, 23, 0.45); }
-  .hud-player.dead .hp-name { color: #b7c3d1; }
-  .hud-player.dead .hp-weapon, .hud-player.dead .hud-utility, .hud-player.dead .hp-armor { color: #718096; }
-  .hud-player.dead .hp-account { color: #aeb9c8; }
-  .hud-c4 { color: #ff5f65; font-weight: 700; font-size: 0.66rem; }
-  .hud-note { display: none; width: min(100%,1360px); margin: 5px auto 0; color: #aeb9c8; font: 0.66rem ui-monospace,Consolas,monospace; padding: 2px 8px; text-align: right; }
-  .hud-note.visible { display: block; }
-
-  @media (max-width: 980px) {
-    .replay-grid.hud-visible { grid-template-columns: minmax(0,650px); grid-template-areas: 't' 'map' 'ct'; gap: 4px; width: min(100%,650px); }
-    .hud-col.ct { border-right: 0; border-left: 3px solid #4da3ff; }
-    .hud-col.ct .hud-col-header { text-align: left; }
-    .hud-col.ct .hud-row1, .hud-col.ct .hud-row2, .hud-col.ct .hud-row3 { justify-content: flex-start; }
-    .hud-col.ct .hp-weapon { margin-right: 0; margin-left: auto; order: 0; }
-    .hud-col.ct .hp-account { margin-right: 0; margin-left: auto; }
-  }
-</style>
-</head>
-<body>
-<div class="shell">
-  <div class="replay-grid" id="replay_grid">
-    <div class="hud-col t" id="hud_t"><div class="hud-col-header">T</div></div>
-    <div class="stage">
-      <canvas id="radar" width="1024" height="1024"></canvas>
-      <div class="badge" id="badge">R__ROUND__ · 0:00</div>
-    </div>
-    <div class="hud-col ct" id="hud_ct"><div class="hud-col-header">CT</div></div>
-  </div>
-  <div class="hud-note" id="hud_note">装备与道具随本回合 Demo 记录更新；余额为冻结结束快照。</div>
-  <div class="controls">
-    <button id="toggle">▶ 播放</button>
-    <div class="speeds">
-      <button data-speed="0.5">0.5×</button>
-      <button class="active" data-speed="1">1×</button>
-      <button data-speed="2">2×</button>
-    </div>
-    <div class="timeline-panel">
-      <div class="timeline-track">
-        <input id="timeline" type="range" min="0" max="__MAX__" step="0.01" value="__START__" aria-label="播放进度">
-        <div class="markers" id="markers"></div>
-      </div>
-      <div class="timeline-meta">
-        <div class="video-time"><span id="elapsed">0:00</span><span class="total"> / <span id="total">0:00</span></span></div>
-        <div class="clock" id="clock">比赛时钟 · 回合 1:55.00</div>
-      </div>
-    </div>
-  </div>
-  <div class="hint">红点 = 击杀 · 开启道具图层后显示金点 · 点击标记跳转 · 1× = 现实 1 秒</div>
-</div>
-<script>
-const DATA = __PAYLOAD__;
-const COLORS = {T:'#f0aa3c', CT:'#4da3ff', kill:'#ff5f65', smoke:'#aab4c2', flash:'#ffe47a', molotov:'#ff7b3e', he:'#8ed081', decoy:'#b990ff'};
-const canvas = document.getElementById('radar');
-const ctx = canvas.getContext('2d');
-const smokeLayer = document.createElement('canvas');
-smokeLayer.width = 1024; smokeLayer.height = 1024;
-const smokeCtx = smokeLayer.getContext('2d');
-const timeline = document.getElementById('timeline');
-const toggle = document.getElementById('toggle');
-const clock = document.getElementById('clock');
-const badge = document.getElementById('badge');
-const elapsed = document.getElementById('elapsed');
-const total = document.getElementById('total');
-const markers = document.getElementById('markers');
-const radar = new Image();
-radar.src = '__RADAR__';
-let current = __START__;
-let speed = 1;
-let playing = false;
-let previousStamp = null;
-let raf = null;
-
-/* ── OB HUD helpers ── */
-const HUD_SKIP=new Set(['knife','karambit','m9 bayonet','butterfly knife','bayonet','flip knife','gut knife','huntsman knife','falchion knife','shadow daggers','navaja knife','stiletto knife','talon knife','skeleton knife','paracord knife','survival knife','nomad knife','classic knife']);
-const HUD_GREN={'smoke grenade':['烟','smoke'],'flashbang':['闪','flash'],'high explosive grenade':['雷','he'],'molotov':['火','fire'],'incendiary':['火','fire'],'decoy':['诱','decoy']};
-const HUD_RIFLE=new Set(['ak-47','m4a4','m4a1-s','awp','famas','galil ar','aug','sg 553','ssg 08','scar-20','g3sg1']);
-const HUD_PISTOL=new Set(['usp-s','usp','p2000','glock-18','dual berettas','p250','cz75-auto','five-seven','tec-9','desert eagle','r8 revolver']);
-function hudPlayersAt(events,t){const r={};for(const e of events)if(e.seconds<=t)r[e.player]=e;return Object.values(r);}
-function hudWeapon(inv){let p='',s='',c4=false;for(const x of inv){const l=x.toLowerCase().trim();if(l==='c4 explosive'||l==='c4'){c4=true;continue}if(HUD_SKIP.has(l))continue;if(HUD_RIFLE.has(l))p=x;else if(!s&&HUD_PISTOL.has(l))s=x;}let o=p||s||'—';if(c4)o+=' <span class=hud-c4>C4</span>';return o;}
-function hudGrens(inv){const c={};for(const x of inv){const a=HUD_GREN[x.toLowerCase().trim()];if(a){const k=a[0]+'|'+a[1];c[k]=(c[k]||0)+1;}}return Object.keys(c).sort().map(k=>{const [label,kind]=k.split('|');return '<span class="hud-utility '+kind+'">'+label+' ×'+c[k]+'</span>';}).join('');}
-function hudArmor(s){const r=[];if(s.armor!=null)r.push('甲'+s.armor);if(s.has_helmet)r.push('头');if(s.has_defuser)r.push('钳');return r.join(' · ')||'';}
-function hudCash(s){return s.freeze_account!=null?'$'+s.freeze_account:'';}
-function hudRender(t){if(!DATA.loadoutTimeline.available)return;const ps=hudPlayersAt(DATA.loadoutTimeline.events,t);const g={t:[],ct:[]};for(const p of ps)(g[p.side==='T'?'t':'ct']||g.t).push(p);['t','ct'].forEach(s=>{const col=document.getElementById('hud_'+s);let html='<div class=hud-col-header>'+(s==='t'?'TERRORIST':'CT')+'</div>';for(const p of g[s]){const inv=p.inventory||[];const alive=inv.length>0;const nm=p.player.replace(/[<>&"']/g,function(m){return{'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;',"'":'&#39;'}[m]||m;});html+='<div class=hud-player'+(alive?'':' dead')+'><div class=hud-row1><span class=hp-name title="'+nm+'">'+nm+'</span><span class=hp-weapon>'+(alive?hudWeapon(inv):'—')+'</span></div><div class=hud-row2>';if(alive){const gr=hudGrens(inv);if(gr)html+=gr;}html+='</div><div class=hud-row3>';if(alive){const ar=hudArmor(p);if(ar)html+='<span class=hp-armor>'+ar+'</span>';if(p.current_equip_value!=null)html+='<span class=hp-equip>装 $'+p.current_equip_value+'</span>';}const ac=hudCash(p);if(ac)html+='<span class=hp-account>余 '+ac+'</span>';html+='</div></div>';}col.innerHTML=html;});document.getElementById('replay_grid').classList.add('hud-visible');document.getElementById('hud_note').classList.add('visible');}
-
-function formatTime(value, decimals=true) {
-  const minutes = Math.floor(value / 60);
-  const seconds = value - minutes * 60;
-  return minutes + ':' + seconds.toFixed(decimals ? 2 : 0).padStart(decimals ? 5 : 2, '0');
-}
-
-function formatVideoTime(value) {
-  const whole = Math.max(0, Math.floor(value + .001));
-  return Math.floor(whole / 60) + ':' + String(whole % 60).padStart(2, '0');
-}
-
-function buildMarkers() {
-  const events = [
-    ...DATA.kills.map(item => ({t:item.t, kind:'kill', label:item.attacker+' 击杀 '+item.victim})),
-    ...DATA.utilities.map(item => ({t:item.t, kind:'utility', label:item.thrower+' 投出'+item.label})),
-  ].sort((a,b) => a.t-b.t);
-  for (const event of events) {
-    const marker = document.createElement('button');
-    marker.className = 'marker ' + event.kind;
-    marker.style.left = (event.t / Math.max(.01, DATA.maximum) * 100) + '%';
-    marker.title = formatTime(event.t, false) + ' · ' + event.label;
-    marker.setAttribute('aria-label', marker.title);
-    marker.addEventListener('click', () => { current=event.t; previousStamp=null; render(); });
-    markers.appendChild(marker);
-  }
-}
-
-function sample(path, time) {
-  if (!path.length || time < path[0][0]) return null;
-  let lo = 0, hi = path.length - 1;
-  while (lo < hi) {
-    const mid = Math.ceil((lo + hi) / 2);
-    if (path[mid][0] <= time) lo = mid; else hi = mid - 1;
-  }
-  const a = path[lo];
-  const b = path[Math.min(lo + 1, path.length - 1)];
-  if (a[3] <= 0) return null;
-  const span = Math.max(b[0] - a[0], 0.0001);
-  const ratio = Math.max(0, Math.min(1, (time - a[0]) / span));
-  return {x: a[1] + (b[1] - a[1]) * ratio, y: a[2] + (b[2] - a[2]) * ratio, hp: a[3]};
-}
-
-function drawTrail(player, time) {
-  const start = Math.max(0, time - 3.5);
-  const points = player.path.filter(p => p[0] >= start && p[0] <= time && p[3] > 0);
-  if (points.length < 2) return;
-  ctx.beginPath(); ctx.moveTo(points[0][1], points[0][2]);
-  for (const point of points.slice(1)) ctx.lineTo(point[1], point[2]);
-  ctx.strokeStyle = player.side === 'T' ? 'rgba(240,170,60,.42)' : 'rgba(77,163,255,.42)';
-  ctx.lineWidth = 3; ctx.stroke();
-}
-
-function drawUtilityIcon(type, x, y, rotation=0) {
-  ctx.save(); ctx.translate(x, y); ctx.rotate(rotation);
-  const color = COLORS[type] || '#cbd4df';
-  ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.lineWidth = 3;
-  ctx.strokeStyle = '#071018'; ctx.fillStyle = color;
-  if (type === 'flash') {
-    ctx.beginPath(); ctx.arc(0, 0, 7, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-    ctx.strokeStyle = color; ctx.lineWidth = 2;
-    for (let i=0; i<4; i++) { const a=i*Math.PI/2; ctx.beginPath(); ctx.moveTo(Math.cos(a)*10,Math.sin(a)*10); ctx.lineTo(Math.cos(a)*14,Math.sin(a)*14); ctx.stroke(); }
-  } else if (type === 'molotov') {
-    ctx.fillStyle = '#d9e1ea'; ctx.strokeStyle = '#071018';
-    ctx.fillRect(-4,-8,8,15); ctx.strokeRect(-4,-8,8,15);
-    ctx.beginPath(); ctx.moveTo(-3,-8); ctx.lineTo(-3,-12); ctx.lineTo(3,-12); ctx.lineTo(3,-8); ctx.stroke();
-    ctx.fillStyle = color; ctx.beginPath(); ctx.arc(0,-14,4,0,Math.PI*2); ctx.fill();
-  } else {
-    ctx.beginPath(); ctx.roundRect(-7,-9,14,18,5); ctx.fill(); ctx.stroke();
-    ctx.strokeStyle = '#071018'; ctx.beginPath(); ctx.moveTo(-4,-3); ctx.lineTo(4,-3); ctx.moveTo(-4,3); ctx.lineTo(4,3); ctx.stroke();
-    ctx.strokeStyle = color; ctx.beginPath(); ctx.moveTo(3,-10); ctx.lineTo(8,-14); ctx.lineTo(11,-10); ctx.stroke();
-  }
-  ctx.restore();
-}
-
-function projectilePosition(item, time) {
-  const path=item.path || [];
-  if (!path.length) {
-    const progress=Math.max(0,Math.min(1,(time-item.t)/Math.max(.01,item.land-item.t)));
-    return {x:item.fromX+(item.x-item.fromX)*progress,y:item.fromY+(item.y-item.fromY)*progress};
-  }
-  let lo=0, hi=path.length-1;
-  while(lo<hi){const mid=Math.ceil((lo+hi)/2);if(path[mid][0]<=time)lo=mid;else hi=mid-1;}
-  const a=path[lo], b=path[Math.min(lo+1,path.length-1)];
-  const ratio=Math.max(0,Math.min(1,(time-a[0])/Math.max(.0001,b[0]-a[0])));
-  return {x:a[1]+(b[1]-a[1])*ratio,y:a[2]+(b[2]-a[2])*ratio};
-}
-
-function drawProjectile(item, time) {
-  const point=projectilePosition(item,time), priorPoint=projectilePosition(item,Math.max(item.t,time-.12));
-  const x=point.x, y=point.y, px=priorPoint.x, py=priorPoint.y;
-  ctx.save(); ctx.globalAlpha = .55; ctx.strokeStyle = COLORS[item.type] || '#cbd4df'; ctx.lineWidth = 3;
-  ctx.beginPath(); ctx.moveTo(px,py); ctx.lineTo(x,y); ctx.stroke(); ctx.restore();
-  drawUtilityIcon(item.type, x, y, (time-item.t) * Math.PI * 3);
-}
-
-function drawSmoke(item, age, target=ctx) {
-  const duration = item.end === null ? 20 : Math.max(.1, item.end-item.land);
-  if (age > duration) return;
-  const grow = Math.min(1, age / .7);
-  const fade = age > duration-1.5 ? (duration-age)/1.5 : 1;
-  target.save(); target.globalAlpha = Math.max(0, fade) * .78;
-  for (let i=0; i<13; i++) {
-    const angle = i * 2.399 + item.x * .001;
-    const ring = i === 0 ? 0 : 11 + (i%4)*5;
-    const wobble = Math.sin(age*1.6+i)*2;
-    target.beginPath(); target.arc(item.x+Math.cos(angle)*(ring+wobble)*grow, item.y+Math.sin(angle)*(ring+wobble)*grow, (14+(i%3)*4)*grow, 0, Math.PI*2);
-    target.fillStyle = i%2 ? '#8f9aa8' : '#b7c0cb'; target.fill();
-  }
-  target.strokeStyle='rgba(225,231,239,.5)'; target.lineWidth=2; target.beginPath(); target.arc(item.x,item.y,38*grow,0,Math.PI*2); target.stroke(); target.restore();
-}
-
-function drawSmokeLayer(time) {
-  smokeCtx.clearRect(0,0,1024,1024);
-  for (const smoke of DATA.utilities) {
-    if (smoke.type==='smoke' && time>=smoke.land) drawSmoke(smoke,time-smoke.land,smokeCtx);
-  }
-  // Valve describes this as a brief clearing but does not publish an exact
-  // duration. Current in-game observations are roughly 2–3 seconds: the hole
-  // opens quickly, remains usable, then the volume visibly refills.
-  const heSmokeOpen = 0.18;
-  const heSmokeHold = 1.75;
-  const heSmokeRefill = 0.65;
-  const heSmokeTotal = heSmokeOpen + heSmokeHold + heSmokeRefill;
-  for (const grenade of DATA.utilities) {
-    if (grenade.type!=='he') continue;
-    const age=time-grenade.land;
-    if (age<0 || age>heSmokeTotal) continue;
-    let openness;
-    if (age < heSmokeOpen) {
-      const p = age / heSmokeOpen;
-      openness = 1 - Math.pow(1 - p, 3);
-    } else if (age < heSmokeOpen + heSmokeHold) {
-      openness = 1;
-    } else {
-      const p = (age - heSmokeOpen - heSmokeHold) / heSmokeRefill;
-      openness = 1 - p * p * (3 - 2 * p);
-    }
-    const radius=50*Math.max(0,openness);
-    smokeCtx.save(); smokeCtx.globalCompositeOperation='destination-out';
-    const hole=smokeCtx.createRadialGradient(grenade.x,grenade.y,0,grenade.x,grenade.y,Math.max(1,radius));
-    hole.addColorStop(0,'rgba(0,0,0,1)'); hole.addColorStop(.68,'rgba(0,0,0,.96)'); hole.addColorStop(1,'rgba(0,0,0,0)');
-    smokeCtx.fillStyle=hole; smokeCtx.beginPath(); smokeCtx.arc(grenade.x,grenade.y,Math.max(1,radius),0,Math.PI*2); smokeCtx.fill(); smokeCtx.restore();
-  }
-  ctx.drawImage(smokeLayer,0,0);
-}
-
-function drawFire(item, age) {
-  const duration = item.end === null ? 7 : Math.max(.1, item.end-item.land);
-  if (age > duration) return;
-  const grow = Math.min(1, age/.35); const fade = age>duration-1 ? duration-age : 1;
-  ctx.save(); ctx.globalAlpha=Math.max(.15,fade)*.82;
-  for (let i=0;i<12;i++) {
-    const angle=i*Math.PI*2/12 + .22*Math.sin(age+i); const radius=(10+(i%4)*7)*grow;
-    const x=item.x+Math.cos(angle)*radius, y=item.y+Math.sin(angle)*radius;
-    ctx.fillStyle=i%3===0?'#ffd166':i%2?'#ff7b3e':'#e84d2f';
-    ctx.beginPath(); ctx.arc(x,y,(5+(i%3)*2)*grow,0,Math.PI*2); ctx.fill();
-  }
-  ctx.strokeStyle='rgba(255,123,62,.75)';ctx.lineWidth=3;ctx.beginPath();ctx.arc(item.x,item.y,39*grow,0,Math.PI*2);ctx.stroke();ctx.restore();
-}
-
-function drawFlash(item, age) {
-  if (age > .7) return; const fade=1-age/.7, radius=16+age*72;
-  ctx.save(); ctx.globalAlpha=fade; ctx.strokeStyle='#fff4a8'; ctx.fillStyle='rgba(255,255,225,.7)';
-  ctx.beginPath();ctx.arc(item.x,item.y,12+age*18,0,Math.PI*2);ctx.fill();ctx.lineWidth=5;
-  for(let i=0;i<10;i++){const a=i*Math.PI/5;ctx.beginPath();ctx.moveTo(item.x+Math.cos(a)*18,item.y+Math.sin(a)*18);ctx.lineTo(item.x+Math.cos(a)*radius,item.y+Math.sin(a)*radius);ctx.stroke();}
-  ctx.restore();
-}
-
-function drawHe(item, age) {
-  if (age > .8) return; const fade=1-age/.8, radius=10+age*85;
-  ctx.save();ctx.globalAlpha=fade;ctx.fillStyle='rgba(255,174,72,.5)';ctx.strokeStyle='#ffbd66';ctx.lineWidth=5;
-  ctx.beginPath();ctx.arc(item.x,item.y,Math.min(25,radius),0,Math.PI*2);ctx.fill();
-  ctx.beginPath();ctx.arc(item.x,item.y,radius,0,Math.PI*2);ctx.stroke();ctx.restore();
-}
-
-function drawDecoy(item, age) {
-  if (age > 15) return; const pulse=14+(age%1)*20;
-  ctx.save();ctx.globalAlpha=.65*(1-age/15);ctx.strokeStyle=COLORS.decoy;ctx.lineWidth=4;
-  ctx.beginPath();ctx.arc(item.x,item.y,pulse,0,Math.PI*2);ctx.stroke();ctx.restore();
-}
-
-function drawUtility(item, time) {
-  if (time < item.t) return;
-  if (time < item.land) {
-    drawProjectile(item, time); return;
-  }
-  const age=time-item.land;
-  if (item.type==='smoke') drawSmoke(item,age);
-  else if (item.type==='molotov') drawFire(item,age);
-  else if (item.type==='flash') drawFlash(item,age);
-  else if (item.type==='he') drawHe(item,age);
-  else drawDecoy(item,age);
-}
-
-function roundClock(value) {
-  if (DATA.bombPlant !== null && value >= DATA.bombPlant) {
-    return {label:'炸弹', value:Math.max(0, DATA.bombClock-(value-DATA.bombPlant))};
-  }
-  return {label:'回合', value:Math.max(0, DATA.roundClock-value)};
-}
-
-function render() {
-  ctx.clearRect(0, 0, 1024, 1024);
-  ctx.fillStyle = '#0d1118'; ctx.fillRect(0, 0, 1024, 1024);
-  if (radar.complete && radar.naturalWidth) ctx.drawImage(radar, 0, 0, 1024, 1024);
-
-  for (const player of DATA.players) drawTrail(player, current);
-  drawSmokeLayer(current);
-  for (const item of DATA.utilities) {
-    if (item.type==='smoke') {
-      if (current>=item.t && current<item.land) drawProjectile(item,current);
-    } else drawUtility(item,current);
-  }
-  for (const item of DATA.kills) {
-    if (item.t > current) continue;
-    const size = item.first ? 13 : 10;
-    ctx.beginPath(); ctx.moveTo(item.x-size,item.y-size); ctx.lineTo(item.x+size,item.y+size);
-    ctx.moveTo(item.x+size,item.y-size); ctx.lineTo(item.x-size,item.y+size);
-    ctx.strokeStyle = COLORS.kill; ctx.lineWidth = 5; ctx.stroke();
-  }
-  for (const player of DATA.players) {
-    const p = sample(player.path, current); if (!p) continue;
-    ctx.beginPath(); ctx.arc(p.x, p.y, 11, 0, Math.PI * 2);
-    ctx.fillStyle = COLORS[player.side]; ctx.fill();
-    ctx.strokeStyle = '#080b0f'; ctx.lineWidth = 3; ctx.stroke();
-    if (DATA.labels) {
-      ctx.font = '700 15px Inter, Microsoft YaHei, sans-serif';
-      ctx.textAlign = 'center'; ctx.lineWidth = 4; ctx.strokeStyle = '#080b0f';
-      ctx.strokeText(player.name, p.x, p.y - 16); ctx.fillStyle = '#f2f5f8'; ctx.fillText(player.name, p.x, p.y - 16);
-    }
-  }
-  timeline.value = current.toFixed(2);
-  const progress = current / Math.max(.01, DATA.maximum) * 100;
-  timeline.style.background = `linear-gradient(to right,#4da3ff 0%,#4da3ff ${progress}%,#293040 ${progress}%,#293040 100%)`;
-  elapsed.textContent = formatVideoTime(current);
-  const liveClock = roundClock(current);
-  clock.textContent = '比赛时钟 · ' + liveClock.label + ' ' + formatTime(liveClock.value, true);
-  badge.textContent = 'R' + String(DATA.round).padStart(2,'0') + ' · 已进行 ' + formatTime(current, true);
-  hudRender(current);
-}
-
-function stop() {
-  playing = false; previousStamp = null; toggle.textContent = '▶ 播放';
-  if (raf) cancelAnimationFrame(raf); raf = null;
-}
-
-function loop(stamp) {
-  if (!playing) return;
-  if (previousStamp === null) previousStamp = stamp;
-  const delta = Math.min((stamp - previousStamp) / 1000, 0.1);
-  previousStamp = stamp; current += delta * speed;
-  if (current >= DATA.maximum) { current = DATA.maximum; render(); stop(); return; }
-  render(); raf = requestAnimationFrame(loop);
-}
-
-function togglePlayback() {
-  if (playing) { stop(); return; }
-  if (current >= DATA.maximum) current = 0;
-  playing = true; previousStamp = null; toggle.textContent = 'Ⅱ 暂停';
-  raf = requestAnimationFrame(loop);
-}
-
-toggle.addEventListener('click', togglePlayback);
-timeline.addEventListener('input', () => { current = Number(timeline.value); previousStamp = null; render(); });
-document.querySelectorAll('[data-speed]').forEach(button => button.addEventListener('click', () => {
-  speed = Number(button.dataset.speed);
-  document.querySelectorAll('[data-speed]').forEach(item => item.classList.toggle('active', item === button));
-}));
-document.addEventListener('keydown', event => { if (event.code === 'Space') { event.preventDefault(); togglePlayback(); } });
-radar.onload = render;
-total.textContent = formatVideoTime(DATA.maximum);
-buildMarkers();
-render();
-</script>
-</body>
-</html>
-"""
+    template = player_text('\n<!doctype html>\n<html lang="zh-CN">\n<head>\n<meta charset="utf-8">\n<style>\n  * { box-sizing: border-box; }\n  html, body { margin: 0; background: #05080d; color: #e9eff7; font-family: Inter, "Microsoft YaHei", sans-serif; overflow-x: hidden; overflow-y: auto; }\n  ::selection { background: rgba(86,226,164,.28); color: #f2fbf6; }\n  * { scrollbar-width: thin; scrollbar-color: #2b3646 transparent; }\n  .shell { width: 100%; padding: 0; }\n  .replay-grid { display: grid; grid-template-columns: minmax(0, 650px); grid-template-areas: \'map\'; justify-content: center; width: 100%; margin: 0 auto; }\n  .stage { grid-area: map; position: relative; width: 100%; aspect-ratio: 1; margin: 0; background: #0c121b; border: 1px solid rgba(151,173,203,.16); border-radius: 12px; overflow: hidden; box-shadow: 0 24px 60px -18px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.03); }\n  .stage::before { content: \'\'; position: absolute; inset: 0 0 auto 0; height: 1px; background: linear-gradient(90deg, rgba(86,226,164,.5), rgba(77,163,255,.2) 45%, transparent 78%); z-index: 2; pointer-events: none; }\n  canvas { display: block; width: 100%; height: 100%; }\n  .badge { position: absolute; top: 10px; left: 10px; padding: 5px 9px; background: rgba(5,8,13,.88); border: 1px solid rgba(151,173,203,.22); border-radius: 5px; color: #dbe3ec; font: 600 11px ui-monospace, Consolas, monospace; font-variant-numeric: tabular-nums; backdrop-filter: blur(6px); }\n  .controls { display: grid; grid-template-columns: auto auto minmax(0,1fr); align-items: center; gap: 8px; width: min(100%, 650px); margin: 10px auto 0; }\n  button { height: 34px; padding: 0 13px; border: 1px solid rgba(151,173,203,.22); border-radius: 7px; background: linear-gradient(180deg,#131f2b,#0e1721); color: #e9eff7; font-weight: 650; cursor: pointer; transition: border-color .14s ease, background .14s ease, transform .14s ease; }\n  button:hover { transform: translateY(-1px); }\n  button:hover, button.active { border-color: rgba(86,226,164,.55); background: linear-gradient(180deg,#182733,#12202b); }\n  button.active { box-shadow: 0 0 0 1px rgba(86,226,164,.18) inset; }\n  .speeds { display: flex; gap: 4px; }\n  .speeds button { padding: 0 9px; color: #8f9bad; font: 600 11px ui-monospace, Consolas, monospace; }\n  .speeds button.active { color: #d9f5e7; }\n  .timeline-panel { min-width: 0; }\n  .timeline-track { position: relative; height: 22px; display: flex; align-items: center; }\n  input[type=range] { position: relative; z-index: 2; width: 100%; height: 6px; margin: 0; appearance: none; border-radius: 999px; background: linear-gradient(to right,#56e2a4 0%,#56e2a4 0%,#28313f 0%,#28313f 100%); cursor: pointer; }\n  input[type=range]::-webkit-slider-thumb { appearance: none; width: 14px; height: 14px; border-radius: 50%; border: 2px solid #e4f6ec; background: #56e2a4; box-shadow: 0 0 0 4px rgba(86,226,164,.16); }\n  .markers { position: absolute; z-index: 3; left: 7px; right: 7px; top: 0; height: 6px; pointer-events: none; }\n  .marker { position: absolute; width: 5px; height: 5px; padding: 0; min-width: 0; border: 0; border-radius: 50%; transform: translateX(-50%); pointer-events: auto; transition: transform .12s ease; }\n  .marker.kill { background: #ff5f65; box-shadow: 0 0 0 2px rgba(255,95,101,.16); }\n  .marker.utility { background: #f0aa3c; box-shadow: 0 0 0 2px rgba(240,170,60,.13); }\n  .marker.kill:hover { background: #ff5f65; transform: translateX(-50%) scale(1.6); }\n  .marker.utility:hover { background: #f0aa3c; transform: translateX(-50%) scale(1.6); }\n  .timeline-meta { display: flex; align-items: center; justify-content: space-between; margin-top: 3px; gap: 12px; font-family: ui-monospace,Consolas,monospace; font-variant-numeric: tabular-nums; }\n  .video-time { color: #eef4fb; font-size: 12px; font-weight: 750; white-space: nowrap; }\n  .video-time .total { color: #78869a; font-weight: 600; }\n  .clock { color: #9eabbc; font-size: 11px; font-weight: 700; white-space: nowrap; }\n  .hint { width: min(100%, 650px); margin: 8px auto 0; color: #596779; font: 10px ui-monospace, Consolas, monospace; text-align: right; }\n\n  /* Dynamic OB HUD — use the otherwise-empty flanks as readable equipment cards. */\n  .hud-col { display: none; flex-direction: column; min-width: 0; border-radius: 10px; overflow: hidden; border: 1px solid rgba(151,173,203,.12); box-shadow: 0 18px 46px -18px rgba(0,0,0,.5); }\n  .replay-grid.hud-visible { grid-template-columns: minmax(250px,.86fr) minmax(460px,700px) minmax(250px,.86fr); grid-template-areas: \'t map ct\'; gap: 14px; width: min(100%, 1360px); align-items: stretch; }\n  .replay-grid.hud-visible .hud-col { display: flex; }\n  .hud-col.t { grid-area: t; }\n  .hud-col.ct { grid-area: ct; }\n  .hud-col.t { border-left: 3px solid #f0aa3c; }\n  .hud-col.ct { border-right: 3px solid #4da3ff; }\n  .hud-col-header { font: 700 0.68rem ui-monospace,Consolas,monospace; letter-spacing: 0.16em; text-transform: uppercase; padding: 9px 12px; color: #c8d3e0; background: rgba(10,16,24,.95); border-bottom: 1px solid rgba(151,173,203,.16); }\n  .hud-col.t .hud-col-header { color: #ffd48f; }\n  .hud-col.ct .hud-col-header { text-align: right; color: #a9d1ff; }\n  .hud-player { display: flex; flex-direction: column; gap: 4px; padding: 8px 12px; border-bottom: 1px solid rgba(151,173,203,.08); min-height: 66px; justify-content: center; background: linear-gradient(90deg,rgba(18,26,37,.92),rgba(11,16,23,.75)); transition: background .2s ease; }\n  .hud-col.ct .hud-player { background: linear-gradient(270deg,rgba(18,26,37,.92),rgba(11,16,23,.75)); }\n  .hud-player:last-child { border-bottom: none; }\n  .hud-row1 { display: flex; align-items: center; gap: 9px; min-height: 1.35rem; }\n  .hud-row2 { display: flex; align-items: center; gap: 5px; min-height: 1.35rem; flex-wrap: wrap; }\n  .hud-row3 { display: flex; align-items: center; gap: 8px; min-height: 1rem; }\n  .hud-col.ct .hud-row1, .hud-col.ct .hud-row2, .hud-col.ct .hud-row3 { justify-content: flex-end; }\n  .hp-name { font-weight: 800; color: #f3f7fb; font-size: 0.84rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; flex-shrink: 1; min-width: 0; }\n  .hp-weapon { font-weight: 700; color: #d7e1eb; font-size: 0.76rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; max-width: 58%; margin-left: auto; }\n  .hud-col.ct .hp-weapon { margin-left: 0; margin-right: auto; order: -1; }\n  .hud-utility { display: inline-flex; align-items: center; min-height: 19px; padding: 1px 5px; border: 1px solid #303c4c; border-radius: 3px; background: #141c26; color: #dce5ef; font: 700 0.65rem ui-monospace,Consolas,monospace; white-space: nowrap; }\n  .hud-utility.smoke { border-color: #697789; color: #d5dde6; }\n  .hud-utility.flash { border-color: #d7b54a; color: #ffe68a; }\n  .hud-utility.he { border-color: #5e9d78; color: #9ee2b9; }\n  .hud-utility.fire { border-color: #c86e42; color: #ffad7c; }\n  .hud-utility.decoy { border-color: #9271bd; color: #c9a9f4; }\n  .hp-armor, .hp-equip, .hp-account { color: #aeb9c8; font: 0.67rem ui-monospace,Consolas,monospace; white-space: nowrap; }\n  .hp-equip { color: #c5d1df; }\n  .hp-account { color: #8f9bad; margin-left: auto; }\n  .hud-col.ct .hp-account { margin-left: 0; margin-right: auto; }\n  .hud-player.dead { background: rgba(11, 16, 23, 0.45); }\n  .hud-player.dead .hp-name { color: #b7c3d1; }\n  .hud-player.dead .hp-weapon, .hud-player.dead .hud-utility, .hud-player.dead .hp-armor { color: #718096; }\n  .hud-player.dead .hp-account { color: #aeb9c8; }\n  .hud-c4 { color: #ff5f65; font-weight: 700; font-size: 0.66rem; }\n  .hud-note { display: none; width: min(100%,1360px); margin: 5px auto 0; color: #aeb9c8; font: 0.66rem ui-monospace,Consolas,monospace; padding: 2px 8px; text-align: right; }\n  .hud-note.visible { display: block; }\n\n  @media (max-width: 980px) {\n    .replay-grid.hud-visible { grid-template-columns: minmax(0,650px); grid-template-areas: \'t\' \'map\' \'ct\'; gap: 4px; width: min(100%,650px); }\n    .hud-col.ct { border-right: 0; border-left: 3px solid #4da3ff; }\n    .hud-col.ct .hud-col-header { text-align: left; }\n    .hud-col.ct .hud-row1, .hud-col.ct .hud-row2, .hud-col.ct .hud-row3 { justify-content: flex-start; }\n    .hud-col.ct .hp-weapon { margin-right: 0; margin-left: auto; order: 0; }\n    .hud-col.ct .hp-account { margin-right: 0; margin-left: auto; }\n  }\n</style>\n</head>\n<body>\n<div class="shell">\n  <div class="replay-grid" id="replay_grid">\n    <div class="hud-col t" id="hud_t"><div class="hud-col-header">T</div></div>\n    <div class="stage">\n      <canvas id="radar" width="1024" height="1024"></canvas>\n      <div class="badge" id="badge">R__ROUND__ · 0:00</div>\n    </div>\n    <div class="hud-col ct" id="hud_ct"><div class="hud-col-header">CT</div></div>\n  </div>\n  <div class="hud-note" id="hud_note">装备与道具随本回合 Demo 记录更新；余额为冻结结束快照。</div>\n  <div class="controls">\n    <button id="toggle">▶ 播放</button>\n    <div class="speeds">\n      <button data-speed="0.5">0.5×</button>\n      <button class="active" data-speed="1">1×</button>\n      <button data-speed="2">2×</button>\n    </div>\n    <div class="timeline-panel">\n      <div class="timeline-track">\n        <input id="timeline" type="range" min="0" max="__MAX__" step="0.01" value="__START__" aria-label="播放进度">\n        <div class="markers" id="markers"></div>\n      </div>\n      <div class="timeline-meta">\n        <div class="video-time"><span id="elapsed">0:00</span><span class="total"> / <span id="total">0:00</span></span></div>\n        <div class="clock" id="clock">比赛时钟 · 回合 1:55.00</div>\n      </div>\n    </div>\n  </div>\n  <div class="hint">红点 = 击杀 · 开启道具图层后显示金点 · 点击标记跳转 · 1× = 现实 1 秒</div>\n</div>\n<script>\nconst DATA = __PAYLOAD__;\nconst COLORS = {T:\'#f0aa3c\', CT:\'#4da3ff\', kill:\'#ff5f65\', smoke:\'#aab4c2\', flash:\'#ffe47a\', molotov:\'#ff7b3e\', he:\'#8ed081\', decoy:\'#b990ff\'};\nconst canvas = document.getElementById(\'radar\');\nconst ctx = canvas.getContext(\'2d\');\nconst smokeLayer = document.createElement(\'canvas\');\nsmokeLayer.width = 1024; smokeLayer.height = 1024;\nconst smokeCtx = smokeLayer.getContext(\'2d\');\nconst timeline = document.getElementById(\'timeline\');\nconst toggle = document.getElementById(\'toggle\');\nconst clock = document.getElementById(\'clock\');\nconst badge = document.getElementById(\'badge\');\nconst elapsed = document.getElementById(\'elapsed\');\nconst total = document.getElementById(\'total\');\nconst markers = document.getElementById(\'markers\');\nconst radar = new Image();\nradar.src = \'__RADAR__\';\nlet current = __START__;\nlet speed = 1;\nlet playing = false;\nlet previousStamp = null;\nlet raf = null;\n\n/* ── OB HUD helpers ── */\nconst HUD_SKIP=new Set([\'knife\',\'karambit\',\'m9 bayonet\',\'butterfly knife\',\'bayonet\',\'flip knife\',\'gut knife\',\'huntsman knife\',\'falchion knife\',\'shadow daggers\',\'navaja knife\',\'stiletto knife\',\'talon knife\',\'skeleton knife\',\'paracord knife\',\'survival knife\',\'nomad knife\',\'classic knife\']);\nconst HUD_GREN={\'smoke grenade\':[\'烟\',\'smoke\'],\'flashbang\':[\'闪\',\'flash\'],\'high explosive grenade\':[\'雷\',\'he\'],\'molotov\':[\'火\',\'fire\'],\'incendiary\':[\'火\',\'fire\'],\'decoy\':[\'诱\',\'decoy\']};\nconst HUD_RIFLE=new Set([\'ak-47\',\'m4a4\',\'m4a1-s\',\'awp\',\'famas\',\'galil ar\',\'aug\',\'sg 553\',\'ssg 08\',\'scar-20\',\'g3sg1\']);\nconst HUD_PISTOL=new Set([\'usp-s\',\'usp\',\'p2000\',\'glock-18\',\'dual berettas\',\'p250\',\'cz75-auto\',\'five-seven\',\'tec-9\',\'desert eagle\',\'r8 revolver\']);\nfunction hudPlayersAt(events,t){const r={};for(const e of events)if(e.seconds<=t)r[e.player]=e;return Object.values(r);}\nfunction hudWeapon(inv){let p=\'\',s=\'\',c4=false;for(const x of inv){const l=x.toLowerCase().trim();if(l===\'c4 explosive\'||l===\'c4\'){c4=true;continue}if(HUD_SKIP.has(l))continue;if(HUD_RIFLE.has(l))p=x;else if(!s&&HUD_PISTOL.has(l))s=x;}let o=p||s||\'—\';if(c4)o+=\' <span class=hud-c4>C4</span>\';return o;}\nfunction hudGrens(inv){const c={};for(const x of inv){const a=HUD_GREN[x.toLowerCase().trim()];if(a){const k=a[0]+\'|\'+a[1];c[k]=(c[k]||0)+1;}}return Object.keys(c).sort().map(k=>{const [label,kind]=k.split(\'|\');return \'<span class="hud-utility \'+kind+\'">\'+label+\' ×\'+c[k]+\'</span>\';}).join(\'\');}\nfunction hudArmor(s){const r=[];if(s.armor!=null)r.push(\'甲\'+s.armor);if(s.has_helmet)r.push(\'头\');if(s.has_defuser)r.push(\'钳\');return r.join(\' · \')||\'\';}\nfunction hudCash(s){return s.freeze_account!=null?\'$\'+s.freeze_account:\'\';}\nfunction hudRender(t){if(!DATA.loadoutTimeline.available)return;const ps=hudPlayersAt(DATA.loadoutTimeline.events,t);const g={t:[],ct:[]};for(const p of ps)(g[p.side===\'T\'?\'t\':\'ct\']||g.t).push(p);[\'t\',\'ct\'].forEach(s=>{const col=document.getElementById(\'hud_\'+s);let html=\'<div class=hud-col-header>\'+(s===\'t\'?\'TERRORIST\':\'CT\')+\'</div>\';for(const p of g[s]){const inv=p.inventory||[];const alive=inv.length>0;const nm=p.player.replace(/[<>&"\']/g,function(m){return{\'<\':\'&lt;\',\'>\':\'&gt;\',\'&\':\'&amp;\',\'"\':\'&quot;\',"\'":\'&#39;\'}[m]||m;});html+=\'<div class=hud-player\'+(alive?\'\':\' dead\')+\'><div class=hud-row1><span class=hp-name title="\'+nm+\'">\'+nm+\'</span><span class=hp-weapon>\'+(alive?hudWeapon(inv):\'—\')+\'</span></div><div class=hud-row2>\';if(alive){const gr=hudGrens(inv);if(gr)html+=gr;}html+=\'</div><div class=hud-row3>\';if(alive){const ar=hudArmor(p);if(ar)html+=\'<span class=hp-armor>\'+ar+\'</span>\';if(p.current_equip_value!=null)html+=\'<span class=hp-equip>装 $\'+p.current_equip_value+\'</span>\';}const ac=hudCash(p);if(ac)html+=\'<span class=hp-account>余 \'+ac+\'</span>\';html+=\'</div></div>\';}col.innerHTML=html;});document.getElementById(\'replay_grid\').classList.add(\'hud-visible\');document.getElementById(\'hud_note\').classList.add(\'visible\');}\n\nfunction formatTime(value, decimals=true) {\n  const minutes = Math.floor(value / 60);\n  const seconds = value - minutes * 60;\n  return minutes + \':\' + seconds.toFixed(decimals ? 2 : 0).padStart(decimals ? 5 : 2, \'0\');\n}\n\nfunction formatVideoTime(value) {\n  const whole = Math.max(0, Math.floor(value + .001));\n  return Math.floor(whole / 60) + \':\' + String(whole % 60).padStart(2, \'0\');\n}\n\nfunction buildMarkers() {\n  const events = [\n    ...DATA.kills.map(item => ({t:item.t, kind:\'kill\', label:item.attacker+\' 击杀 \'+item.victim})),\n    ...DATA.utilities.map(item => ({t:item.t, kind:\'utility\', label:item.thrower+\' 投出\'+item.label})),\n  ].sort((a,b) => a.t-b.t);\n  for (const event of events) {\n    const marker = document.createElement(\'button\');\n    marker.className = \'marker \' + event.kind;\n    marker.style.left = (event.t / Math.max(.01, DATA.maximum) * 100) + \'%\';\n    marker.title = formatTime(event.t, false) + \' · \' + event.label;\n    marker.setAttribute(\'aria-label\', marker.title);\n    marker.addEventListener(\'click\', () => { current=event.t; previousStamp=null; render(); });\n    markers.appendChild(marker);\n  }\n}\n\nfunction sample(path, time) {\n  if (!path.length || time < path[0][0]) return null;\n  let lo = 0, hi = path.length - 1;\n  while (lo < hi) {\n    const mid = Math.ceil((lo + hi) / 2);\n    if (path[mid][0] <= time) lo = mid; else hi = mid - 1;\n  }\n  const a = path[lo];\n  const b = path[Math.min(lo + 1, path.length - 1)];\n  if (a[3] <= 0) return null;\n  const span = Math.max(b[0] - a[0], 0.0001);\n  const ratio = Math.max(0, Math.min(1, (time - a[0]) / span));\n  return {x: a[1] + (b[1] - a[1]) * ratio, y: a[2] + (b[2] - a[2]) * ratio, hp: a[3]};\n}\n\nfunction drawTrail(player, time) {\n  const start = Math.max(0, time - 3.5);\n  const points = player.path.filter(p => p[0] >= start && p[0] <= time && p[3] > 0);\n  if (points.length < 2) return;\n  ctx.beginPath(); ctx.moveTo(points[0][1], points[0][2]);\n  for (const point of points.slice(1)) ctx.lineTo(point[1], point[2]);\n  ctx.strokeStyle = player.side === \'T\' ? \'rgba(240,170,60,.42)\' : \'rgba(77,163,255,.42)\';\n  ctx.lineWidth = 3; ctx.stroke();\n}\n\nfunction drawUtilityIcon(type, x, y, rotation=0) {\n  ctx.save(); ctx.translate(x, y); ctx.rotate(rotation);\n  const color = COLORS[type] || \'#cbd4df\';\n  ctx.lineCap = \'round\'; ctx.lineJoin = \'round\'; ctx.lineWidth = 3;\n  ctx.strokeStyle = \'#071018\'; ctx.fillStyle = color;\n  if (type === \'flash\') {\n    ctx.beginPath(); ctx.arc(0, 0, 7, 0, Math.PI * 2); ctx.fill(); ctx.stroke();\n    ctx.strokeStyle = color; ctx.lineWidth = 2;\n    for (let i=0; i<4; i++) { const a=i*Math.PI/2; ctx.beginPath(); ctx.moveTo(Math.cos(a)*10,Math.sin(a)*10); ctx.lineTo(Math.cos(a)*14,Math.sin(a)*14); ctx.stroke(); }\n  } else if (type === \'molotov\') {\n    ctx.fillStyle = \'#d9e1ea\'; ctx.strokeStyle = \'#071018\';\n    ctx.fillRect(-4,-8,8,15); ctx.strokeRect(-4,-8,8,15);\n    ctx.beginPath(); ctx.moveTo(-3,-8); ctx.lineTo(-3,-12); ctx.lineTo(3,-12); ctx.lineTo(3,-8); ctx.stroke();\n    ctx.fillStyle = color; ctx.beginPath(); ctx.arc(0,-14,4,0,Math.PI*2); ctx.fill();\n  } else {\n    ctx.beginPath(); ctx.roundRect(-7,-9,14,18,5); ctx.fill(); ctx.stroke();\n    ctx.strokeStyle = \'#071018\'; ctx.beginPath(); ctx.moveTo(-4,-3); ctx.lineTo(4,-3); ctx.moveTo(-4,3); ctx.lineTo(4,3); ctx.stroke();\n    ctx.strokeStyle = color; ctx.beginPath(); ctx.moveTo(3,-10); ctx.lineTo(8,-14); ctx.lineTo(11,-10); ctx.stroke();\n  }\n  ctx.restore();\n}\n\nfunction projectilePosition(item, time) {\n  const path=item.path || [];\n  if (!path.length) {\n    const progress=Math.max(0,Math.min(1,(time-item.t)/Math.max(.01,item.land-item.t)));\n    return {x:item.fromX+(item.x-item.fromX)*progress,y:item.fromY+(item.y-item.fromY)*progress};\n  }\n  let lo=0, hi=path.length-1;\n  while(lo<hi){const mid=Math.ceil((lo+hi)/2);if(path[mid][0]<=time)lo=mid;else hi=mid-1;}\n  const a=path[lo], b=path[Math.min(lo+1,path.length-1)];\n  const ratio=Math.max(0,Math.min(1,(time-a[0])/Math.max(.0001,b[0]-a[0])));\n  return {x:a[1]+(b[1]-a[1])*ratio,y:a[2]+(b[2]-a[2])*ratio};\n}\n\nfunction drawProjectile(item, time) {\n  const point=projectilePosition(item,time), priorPoint=projectilePosition(item,Math.max(item.t,time-.12));\n  const x=point.x, y=point.y, px=priorPoint.x, py=priorPoint.y;\n  ctx.save(); ctx.globalAlpha = .55; ctx.strokeStyle = COLORS[item.type] || \'#cbd4df\'; ctx.lineWidth = 3;\n  ctx.beginPath(); ctx.moveTo(px,py); ctx.lineTo(x,y); ctx.stroke(); ctx.restore();\n  drawUtilityIcon(item.type, x, y, (time-item.t) * Math.PI * 3);\n}\n\nfunction drawSmoke(item, age, target=ctx) {\n  const duration = item.end === null ? 20 : Math.max(.1, item.end-item.land);\n  if (age > duration) return;\n  const grow = Math.min(1, age / .7);\n  const fade = age > duration-1.5 ? (duration-age)/1.5 : 1;\n  target.save(); target.globalAlpha = Math.max(0, fade) * .78;\n  for (let i=0; i<13; i++) {\n    const angle = i * 2.399 + item.x * .001;\n    const ring = i === 0 ? 0 : 11 + (i%4)*5;\n    const wobble = Math.sin(age*1.6+i)*2;\n    target.beginPath(); target.arc(item.x+Math.cos(angle)*(ring+wobble)*grow, item.y+Math.sin(angle)*(ring+wobble)*grow, (14+(i%3)*4)*grow, 0, Math.PI*2);\n    target.fillStyle = i%2 ? \'#8f9aa8\' : \'#b7c0cb\'; target.fill();\n  }\n  target.strokeStyle=\'rgba(225,231,239,.5)\'; target.lineWidth=2; target.beginPath(); target.arc(item.x,item.y,38*grow,0,Math.PI*2); target.stroke(); target.restore();\n}\n\nfunction drawSmokeLayer(time) {\n  smokeCtx.clearRect(0,0,1024,1024);\n  for (const smoke of DATA.utilities) {\n    if (smoke.type===\'smoke\' && time>=smoke.land) drawSmoke(smoke,time-smoke.land,smokeCtx);\n  }\n  // Valve describes this as a brief clearing but does not publish an exact\n  // duration. Current in-game observations are roughly 2–3 seconds: the hole\n  // opens quickly, remains usable, then the volume visibly refills.\n  const heSmokeOpen = 0.18;\n  const heSmokeHold = 1.75;\n  const heSmokeRefill = 0.65;\n  const heSmokeTotal = heSmokeOpen + heSmokeHold + heSmokeRefill;\n  for (const grenade of DATA.utilities) {\n    if (grenade.type!==\'he\') continue;\n    const age=time-grenade.land;\n    if (age<0 || age>heSmokeTotal) continue;\n    let openness;\n    if (age < heSmokeOpen) {\n      const p = age / heSmokeOpen;\n      openness = 1 - Math.pow(1 - p, 3);\n    } else if (age < heSmokeOpen + heSmokeHold) {\n      openness = 1;\n    } else {\n      const p = (age - heSmokeOpen - heSmokeHold) / heSmokeRefill;\n      openness = 1 - p * p * (3 - 2 * p);\n    }\n    const radius=50*Math.max(0,openness);\n    smokeCtx.save(); smokeCtx.globalCompositeOperation=\'destination-out\';\n    const hole=smokeCtx.createRadialGradient(grenade.x,grenade.y,0,grenade.x,grenade.y,Math.max(1,radius));\n    hole.addColorStop(0,\'rgba(0,0,0,1)\'); hole.addColorStop(.68,\'rgba(0,0,0,.96)\'); hole.addColorStop(1,\'rgba(0,0,0,0)\');\n    smokeCtx.fillStyle=hole; smokeCtx.beginPath(); smokeCtx.arc(grenade.x,grenade.y,Math.max(1,radius),0,Math.PI*2); smokeCtx.fill(); smokeCtx.restore();\n  }\n  ctx.drawImage(smokeLayer,0,0);\n}\n\nfunction drawFire(item, age) {\n  const duration = item.end === null ? 7 : Math.max(.1, item.end-item.land);\n  if (age > duration) return;\n  const grow = Math.min(1, age/.35); const fade = age>duration-1 ? duration-age : 1;\n  ctx.save(); ctx.globalAlpha=Math.max(.15,fade)*.82;\n  for (let i=0;i<12;i++) {\n    const angle=i*Math.PI*2/12 + .22*Math.sin(age+i); const radius=(10+(i%4)*7)*grow;\n    const x=item.x+Math.cos(angle)*radius, y=item.y+Math.sin(angle)*radius;\n    ctx.fillStyle=i%3===0?\'#ffd166\':i%2?\'#ff7b3e\':\'#e84d2f\';\n    ctx.beginPath(); ctx.arc(x,y,(5+(i%3)*2)*grow,0,Math.PI*2); ctx.fill();\n  }\n  ctx.strokeStyle=\'rgba(255,123,62,.75)\';ctx.lineWidth=3;ctx.beginPath();ctx.arc(item.x,item.y,39*grow,0,Math.PI*2);ctx.stroke();ctx.restore();\n}\n\nfunction drawFlash(item, age) {\n  if (age > .7) return; const fade=1-age/.7, radius=16+age*72;\n  ctx.save(); ctx.globalAlpha=fade; ctx.strokeStyle=\'#fff4a8\'; ctx.fillStyle=\'rgba(255,255,225,.7)\';\n  ctx.beginPath();ctx.arc(item.x,item.y,12+age*18,0,Math.PI*2);ctx.fill();ctx.lineWidth=5;\n  for(let i=0;i<10;i++){const a=i*Math.PI/5;ctx.beginPath();ctx.moveTo(item.x+Math.cos(a)*18,item.y+Math.sin(a)*18);ctx.lineTo(item.x+Math.cos(a)*radius,item.y+Math.sin(a)*radius);ctx.stroke();}\n  ctx.restore();\n}\n\nfunction drawHe(item, age) {\n  if (age > .8) return; const fade=1-age/.8, radius=10+age*85;\n  ctx.save();ctx.globalAlpha=fade;ctx.fillStyle=\'rgba(255,174,72,.5)\';ctx.strokeStyle=\'#ffbd66\';ctx.lineWidth=5;\n  ctx.beginPath();ctx.arc(item.x,item.y,Math.min(25,radius),0,Math.PI*2);ctx.fill();\n  ctx.beginPath();ctx.arc(item.x,item.y,radius,0,Math.PI*2);ctx.stroke();ctx.restore();\n}\n\nfunction drawDecoy(item, age) {\n  if (age > 15) return; const pulse=14+(age%1)*20;\n  ctx.save();ctx.globalAlpha=.65*(1-age/15);ctx.strokeStyle=COLORS.decoy;ctx.lineWidth=4;\n  ctx.beginPath();ctx.arc(item.x,item.y,pulse,0,Math.PI*2);ctx.stroke();ctx.restore();\n}\n\nfunction drawUtility(item, time) {\n  if (time < item.t) return;\n  if (time < item.land) {\n    drawProjectile(item, time); return;\n  }\n  const age=time-item.land;\n  if (item.type===\'smoke\') drawSmoke(item,age);\n  else if (item.type===\'molotov\') drawFire(item,age);\n  else if (item.type===\'flash\') drawFlash(item,age);\n  else if (item.type===\'he\') drawHe(item,age);\n  else drawDecoy(item,age);\n}\n\nfunction roundClock(value) {\n  if (DATA.bombPlant !== null && value >= DATA.bombPlant) {\n    return {label:\'炸弹\', value:Math.max(0, DATA.bombClock-(value-DATA.bombPlant))};\n  }\n  return {label:\'回合\', value:Math.max(0, DATA.roundClock-value)};\n}\n\nfunction render() {\n  ctx.clearRect(0, 0, 1024, 1024);\n  ctx.fillStyle = \'#0d1118\'; ctx.fillRect(0, 0, 1024, 1024);\n  if (radar.complete && radar.naturalWidth) ctx.drawImage(radar, 0, 0, 1024, 1024);\n\n  for (const player of DATA.players) drawTrail(player, current);\n  drawSmokeLayer(current);\n  for (const item of DATA.utilities) {\n    if (item.type===\'smoke\') {\n      if (current>=item.t && current<item.land) drawProjectile(item,current);\n    } else drawUtility(item,current);\n  }\n  for (const item of DATA.kills) {\n    if (item.t > current) continue;\n    const size = item.first ? 13 : 10;\n    ctx.beginPath(); ctx.moveTo(item.x-size,item.y-size); ctx.lineTo(item.x+size,item.y+size);\n    ctx.moveTo(item.x+size,item.y-size); ctx.lineTo(item.x-size,item.y+size);\n    ctx.strokeStyle = COLORS.kill; ctx.lineWidth = 5; ctx.stroke();\n  }\n  for (const player of DATA.players) {\n    const p = sample(player.path, current); if (!p) continue;\n    ctx.beginPath(); ctx.arc(p.x, p.y, 11, 0, Math.PI * 2);\n    ctx.fillStyle = COLORS[player.side]; ctx.fill();\n    ctx.strokeStyle = \'#080b0f\'; ctx.lineWidth = 3; ctx.stroke();\n    if (DATA.labels) {\n      ctx.font = \'700 15px Inter, Microsoft YaHei, sans-serif\';\n      ctx.textAlign = \'center\'; ctx.lineWidth = 4; ctx.strokeStyle = \'#080b0f\';\n      ctx.strokeText(player.name, p.x, p.y - 16); ctx.fillStyle = \'#f2f5f8\'; ctx.fillText(player.name, p.x, p.y - 16);\n    }\n  }\n  timeline.value = current.toFixed(2);\n  const progress = current / Math.max(.01, DATA.maximum) * 100;\n  timeline.style.background = `linear-gradient(to right,#4da3ff 0%,#4da3ff ${progress}%,#293040 ${progress}%,#293040 100%)`;\n  elapsed.textContent = formatVideoTime(current);\n  const liveClock = roundClock(current);\n  clock.textContent = \'比赛时钟 · \' + liveClock.label + \' \' + formatTime(liveClock.value, true);\n  badge.textContent = \'R\' + String(DATA.round).padStart(2,\'0\') + \' · 已进行 \' + formatTime(current, true);\n  hudRender(current);\n}\n\nfunction stop() {\n  playing = false; previousStamp = null; toggle.textContent = \'▶ 播放\';\n  if (raf) cancelAnimationFrame(raf); raf = null;\n}\n\nfunction loop(stamp) {\n  if (!playing) return;\n  if (previousStamp === null) previousStamp = stamp;\n  const delta = Math.min((stamp - previousStamp) / 1000, 0.1);\n  previousStamp = stamp; current += delta * speed;\n  if (current >= DATA.maximum) { current = DATA.maximum; render(); stop(); return; }\n  render(); raf = requestAnimationFrame(loop);\n}\n\nfunction togglePlayback() {\n  if (playing) { stop(); return; }\n  if (current >= DATA.maximum) current = 0;\n  playing = true; previousStamp = null; toggle.textContent = \'Ⅱ 暂停\';\n  raf = requestAnimationFrame(loop);\n}\n\ntoggle.addEventListener(\'click\', togglePlayback);\ntimeline.addEventListener(\'input\', () => { current = Number(timeline.value); previousStamp = null; render(); });\ndocument.querySelectorAll(\'[data-speed]\').forEach(button => button.addEventListener(\'click\', () => {\n  speed = Number(button.dataset.speed);\n  document.querySelectorAll(\'[data-speed]\').forEach(item => item.classList.toggle(\'active\', item === button));\n}));\ndocument.addEventListener(\'keydown\', event => { if (event.code === \'Space\') { event.preventDefault(); togglePlayback(); } });\nradar.onload = render;\ntotal.textContent = formatVideoTime(DATA.maximum);\nbuildMarkers();\nrender();\n</script>\n</body>\n</html>\n')
     return (
         template.replace("__PAYLOAD__", payload_json)
         .replace("__RADAR__", radar_uri(str(load_match(bundle_path).map_name)))
@@ -1015,7 +635,7 @@ def event_rows(
             {
                 "seconds": float(row.seconds),
                 "kind": "kill",
-                "body": f"<b>{html.escape(str(row.attacker))}</b> 击杀 {html.escape(str(row.victim))} · {html.escape(weapon_display)}",
+                "body": t('<b>{}</b> 击杀 {} · {}', html.escape(str(row.attacker)), html.escape(str(row.victim)), html.escape(weapon_display)),
             }
         )
 
@@ -1035,15 +655,15 @@ def event_rows(
                 parts.append(f"（{html.escape(str(team))}）")
             ev = str(row.event).lower()
             if "plant" in ev:
-                action = "下包"
+                action = t('下包')
             elif "defuse" in ev:
-                action = "拆包"
+                action = t('拆包')
             elif "detonate" in ev or "explode" in ev:
-                action = "炸弹爆炸"
+                action = t('炸弹爆炸')
             elif ev == "drop":
-                action = "丢下 C4"
+                action = t('丢下 C4')
             elif ev == "pickup":
-                action = "捡起 C4"
+                action = t('捡起 C4')
             else:
                 action = html.escape(str(row.event))
             parts.append(action)
@@ -1072,7 +692,7 @@ def event_rows(
                 {
                     "seconds": float(ann.land_seconds),
                     "kind": "smoke",
-                    "body": f"<b>{html.escape(str(ann.thrower))}</b> 投出 {html.escape(str(ann.display_name))}",
+                    "body": t('<b>{}</b> 投出 {}', html.escape(str(ann.thrower)), html.escape(str(ann.display_name))),
                 }
             )
             smoke_ids_this_round.add(gid)
@@ -1086,7 +706,7 @@ def event_rows(
                 {
                     "seconds": float(row.seconds),
                     "kind": "utility",
-                    "body": f"<b>{html.escape(str(row.thrower))}</b> 投出{html.escape(str(row.utility_label))}",
+                    "body": t('<b>{}</b> 投出{}', html.escape(str(row.thrower)), html.escape(str(row.utility_label))),
                 }
             )
 
@@ -1109,9 +729,9 @@ def event_panel(
     has_named_smokes = any(e.get("kind") == "smoke" for e in events)
     if not events:
         event_html = (
-            '<div class="empty-event">该时刻前无击杀或炸弹事件。</div>'
+            t('<div class="empty-event">该时刻前无击杀或炸弹事件。</div>')
             if not include_utility and not has_named_smokes
-            else '<div class="empty-event">该时刻前无事件。</div>'
+            else t('<div class="empty-event">该时刻前无事件。</div>')
         )
     else:
         event_html_lines = []
@@ -1130,35 +750,22 @@ def event_panel(
         event_html = "".join(event_html_lines)
     # Build feed label
     if include_utility:
-        feed_status = "含全部道具事件"
+        feed_status = t('含全部道具事件')
     elif has_named_smokes:
-        feed_status = "含关键落点烟雾"
+        feed_status = t('含关键落点烟雾')
     else:
-        feed_status = "普通道具已隐藏"
+        feed_status = t('普通道具已隐藏')
     feed_title = (
-        "EVENT FEED · 本回合事件总览"
+        t('EVENT FEED · 本回合事件总览')
         if overview
-        else f"EVENT FEED · 截至 {fmt_time(second)}"
+        else t('EVENT FEED · 截至 {}', fmt_time(second))
     )
     smoke_disclaimer = (
-        '<div class="smoke-disclaimer">烟雾起点与落点按实际坐标识别；社区烟名需结合完整轨迹，不代表投掷目的</div>'
+        t('<div class="smoke-disclaimer">烟雾起点与落点按实际坐标识别；社区烟名需结合完整轨迹，不代表投掷目的</div>')
         if has_named_smokes
         else ""
     )
-    panel = f"""
-        <div class="round-panel">
-          <div class="round-header">
-            <div>
-              <div class="round-no">ROUND {round_num:02d}</div>
-              <div class="winner">{html.escape(str(row.winner))} 获胜</div>
-            </div>
-            <div class="running-score">{score_a} : {score_b}</div>
-          </div>
-          <div class="event-feed-label">{feed_title} · {feed_status}</div>
-          {smoke_disclaimer}
-          <div class="event-feed">{event_html}</div>
-        </div>
-    """
+    panel = t('\n        <div class="round-panel">\n          <div class="round-header">\n            <div>\n              <div class="round-no">ROUND {}</div>\n              <div class="winner">{} 获胜</div>\n            </div>\n            <div class="running-score">{} : {}</div>\n          </div>\n          <div class="event-feed-label">{} · {}</div>\n          {}\n          <div class="event-feed">{}</div>\n        </div>\n    ', format(round_num, '02d'), html.escape(str(row.winner)), score_a, score_b, feed_title, feed_status, smoke_disclaimer, event_html)
     st.markdown(panel, unsafe_allow_html=True)
 
 
@@ -1169,7 +776,7 @@ def round_rail(data, active_round: int) -> None:
         side_class = "t" if winner_side == "t" else "ct"
         active = " active" if row.round == active_round else ""
         chips.append(
-            f'<div class="round-chip {side_class}{active}" title="R{row.round} · {html.escape(str(row.winner))} · {winner_side.upper()} 方获胜">{row.round}</div>'
+            t('<div class="round-chip {}{}" title="R{} · {} · {} 方获胜">{}</div>', side_class, active, row.round, html.escape(str(row.winner)), winner_side.upper(), row.round)
         )
     st.markdown(
         '<div class="round-rail">' + "".join(chips) + "</div>",
@@ -1200,9 +807,9 @@ def position_snapshot_map(
     )
     summary = summary.merge(dominant_areas, on="zone", validate="one_to_one")
     summary["share"] = summary["observations"] / summary["observations"].sum()
-    summary["group_label"] = summary["zone"].map(ZONE_LABEL)
+    summary["group_label"] = summary["zone"].map(ZONE_LABEL).map(label)
     summary["area_label"] = summary["dominant_area"].map(
-        lambda value: AREA_LABEL.get(str(value), str(value))
+        lambda value: label(AREA_LABEL.get(str(value), str(value)))
     )
     summary["zone_label"] = summary.apply(
         lambda row: row.area_label if row.zone == "OTHER" else row.group_label,
@@ -1245,12 +852,7 @@ def position_snapshot_map(
             textposition="top center",
             textfont=dict(color="#e8edf4", size=11, family="Inter, sans-serif"),
             hovertemplate=(
-                "<b>%{customdata[0]}</b>"
-                "<br>战术分组：%{customdata[1]}"
-                "<br>主要细分位置：%{customdata[2]}"
-                "<br>位置观测：%{customdata[3]}"
-                "<br>覆盖回合：%{customdata[4]}"
-                "<br>占比：%{customdata[5]:.0%}<extra></extra>"
+                t('<b>%{customdata[0]}</b><br>战术分组：%{customdata[1]}<br>主要细分位置：%{customdata[2]}<br>位置观测：%{customdata[3]}<br>覆盖回合：%{customdata[4]}<br>占比：%{customdata[5]:.0%}<extra></extra>')
             ),
             showlegend=False,
         )
@@ -1284,11 +886,11 @@ def route_matrix_figure(
         "MISSING": "—",
         "A": "A",
         "B": "B",
-        "MID": "中",
-        "MIXED": "散",
+        "MID": t('中'),
+        "MIXED": t('散'),
         "OTHER": "匪" if side == "T" else "警",
-        "WIN": "胜",
-        "LOSS": "负",
+        "WIN": t('胜'),
+        "LOSS": t('负'),
     }
     colors = [
         "#171e28",  # round already ended
@@ -1319,15 +921,11 @@ def route_matrix_figure(
             if bool(item["available"]):
                 state = str(item["dominant_zone"])
                 hover = (
-                    f"<b>R{round_num:02d} · {fmt_time(float(checkpoint))}</b>"
-                    f"<br>A 区 {int(item['A'])} · B 区 {int(item['B'])}"
-                    f" · 中路 {int(item['MID'])}"
-                    f" · {'匪家' if side == 'T' else '警家'} {int(item['OTHER'])}"
-                    f"<br>存活位置观测 {int(item['A'] + item['B'] + item['MID'] + item['OTHER'])}"
+                    t('<b>R{} · {}</b><br>A 区 {} · B 区 {} · 中路 {} · {} {}<br>存活位置观测 {}', format(round_num, '02d'), fmt_time(float(checkpoint)), int(item['A']), int(item['B']), int(item['MID']), '匪家' if side == 'T' else '警家', int(item['OTHER']), int(item['A'] + item['B'] + item['MID'] + item['OTHER']))
                 )
             else:
                 state = "MISSING"
-                hover = f"<b>R{round_num:02d} · {fmt_time(float(checkpoint))}</b><br>此前回合已经结束"
+                hover = t('<b>R{} · {}</b><br>此前回合已经结束', format(round_num, '02d'), fmt_time(float(checkpoint)))
             z_row.append(state_code[state])
             text_row.append(state_text[state])
             hover_row.append(hover)
@@ -1337,7 +935,7 @@ def route_matrix_figure(
         z_row.append(state_code[outcome])
         text_row.append(state_text[outcome])
         hover_row.append(
-            f"<b>R{round_num:02d}</b><br>{team} {'赢下' if won_round else '输掉'}本回合"
+            t('<b>R{}</b><br>{} {}本回合', format(round_num, '02d'), team, '赢下' if won_round else '输掉')
         )
         matrix.append(z_row)
         labels.append(text_row)
@@ -1387,6 +985,111 @@ _LEGACY_SCREEN_ALIASES = {
     "复盘报告": "单场工具",
     "多场样本": "单场工具",
 }
+
+# ── 界面语言 / interface language ──
+# Decided once per script run, before anything renders.  Navigation values stay
+# Chinese because they are compared with == throughout; only their visible
+# labels change.
+#
+# Every formatter below is built *from the current run*, never as a closure that
+# reads the language later: Streamlit re-evaluates format_func outside the script
+# thread when it resolves a widget's index, and the context variable there still
+# holds the default.  Capturing the resolved strings now keeps each widget's
+# option list stable for the whole run.
+set_language(st.session_state.get("ui_language"))
+
+# Switching language invalidates every widget whose *stored value* is a key into
+# a language-dependent label table.  Streamlit keeps the selection per widget
+# key, and a value chosen in the previous language would then be rendered by the
+# new language's formatter — which is why these three selectboxes showed中文 after
+# a switch even though their option lists were already English.  They are reset
+# to their own defaults; the loaded match, round and page are untouched.
+_previous_language = st.session_state.get("_rendered_language")
+if _previous_language is not None and _previous_language != get_language():
+    for _stale_key in (
+        "research_team_a",
+        "research_team_b",
+        "replay_profile_sel",
+        "replay_match_sel",
+        "series_profile_sel",
+        "v3_economy_T",
+        "v3_economy_CT",
+        "v3_evidence_team_T",
+        "v3_evidence_team_CT",
+        "v3_evidence_formation_T",
+        "v3_evidence_formation_CT",
+        "series_match_filter_T",
+        "series_match_filter_CT",
+        "series_formation_filter_T",
+        "series_formation_filter_CT",
+    ):
+        st.session_state.pop(_stale_key, None)
+st.session_state["_rendered_language"] = get_language()
+
+_SCREEN_LABEL = {
+    "研究工作台": "Research",
+    "回放": "Replay",
+    "单场工具": "Tools",
+}
+_TOOL_LABEL = {
+    "战术模式": "Tactics",
+    "复盘报告": "Debrief",
+    "多场样本": "Samples",
+}
+
+screen_label = label_formatter(_SCREEN_LABEL if is_english() else None)
+
+
+def _build_formation_option():
+    """Renderer for structure filter options, with the language fixed now.
+
+    The sentinel stays the raw Chinese key so the comparisons further down keep
+    working; only its rendering changes.  Built once per run for the same reason
+    as every other formatter here: Streamlit re-evaluates format_func outside the
+    script thread, where the active language is back to its default.
+    """
+    all_structures = t('全部结构')
+    english = is_english()
+
+    def render(value: str) -> str:
+        if value == "全部结构":
+            return all_structures
+        # ``english`` is passed explicitly: this renderer is called again outside
+        # the script thread, where the active language is back to its default.
+        return formation(value, english=english)
+
+    return render
+
+
+_formation_option = _build_formation_option()
+
+tool_label = label_formatter(_TOOL_LABEL if is_english() else None)
+utility_formatter = label_formatter(
+    {value: label(value) for value in UTILITY_LABELS} if is_english() else None
+)
+ECONOMY_FILTER_LABELS = {value: label(value) for value in ECONOMY_FILTER_OPTIONS}
+
+
+def _economy_options() -> list[str]:
+    """Economy filter options as rendered labels.
+
+    The labels themselves are the option values so a language switch can never
+    leave a stale selection on screen; ``_ECONOMY_FROM_LABEL`` maps them back.
+    """
+    return [ECONOMY_FILTER_LABELS.get(value, value) for value in ECONOMY_FILTER_OPTIONS]
+
+
+#: Rendered economy label → internal class name, in the active language.
+_ECONOMY_FROM_LABEL = {
+    ECONOMY_FILTER_LABELS.get(value, value): value for value in ECONOMY_FILTER_OPTIONS
+}
+
+def _match_formatter(labels: dict[str, str]) -> object:
+    """Series-page match labels; the "all matches" sentinel is translated."""
+    all_matches = t('全部比赛')
+    return lambda value: all_matches if value == "全部比赛" else labels.get(value, str(value))
+
+
 pending_screen = st.session_state.pop("_pending_screen", None)
 if pending_screen:
     st.session_state["screen"] = _LEGACY_SCREEN_ALIASES.get(pending_screen, pending_screen)
@@ -1494,122 +1197,127 @@ with st.sidebar:
         '<div class="sidebar-brand">CS TACTICAL LENS</div>',
         unsafe_allow_html=True,
     )
+    # The switch only writes session state; the value is applied by
+    # set_language() at the top of the next run, so a page is never half
+    # rendered in two languages.
+    st.segmented_control(
+        "界面语言 / Language",
+        list(LANGUAGES),
+        default=normalize_language(st.session_state.get("ui_language")),
+        format_func=lambda code: LANGUAGE_LABELS[code],
+        key="ui_language",
+        label_visibility="collapsed",
+    )
+    st.divider()
     if is_workspace:
-        st.markdown("### 研究工作台")
+        st.markdown(t('### 研究工作台'))
         _profile_names = {
             str(profile["id"]): str(profile["team"])
             for profile in available_research_profiles()
         }
         _sid_a = _profile_names.get(str(st.session_state.get("research_team_a", "")), "未选择")
         _sid_b = _profile_names.get(str(st.session_state.get("research_team_b", "")), "未选择")
-        st.caption(f"当前范围：{st.session_state.get('research_map','?').replace('de_','').title()} · {_sid_a} vs {_sid_b}")
+        st.caption(t('当前范围：{} · {} vs {}', st.session_state.get('research_map', '?').replace('de_', '').title(), _sid_a, _sid_b))
         st.divider()
-        st.caption("同图接触前结构 · 可回到具体回合复核")
+        st.caption(t('同图接触前结构 · 可回到具体回合复核'))
         st.divider()
         st.caption(
-            "队伍、地图与阵容期只从本地已验证的 series 中出现；具体回合证据可载入本地回放。"
+            t('队伍、地图与阵容期只从本地已验证的 series 中出现；具体回合证据可载入本地回放。')
         )
     elif is_replay_view:
         if evidence_bundle and data_loaded:
-            st.markdown("### 研究证据回放")
+            st.markdown(t('### 研究证据回放'))
             st.caption(
                 f"{data.team_a} vs {data.team_b} · "
                 f"{data.map_name.replace('de_', '').upper()}"
             )
             st.divider()
-            st.success("当前为跨队证据回放")
-            st.caption("此页面只用于复核已选中的具体比较证据回合。")
+            st.success(t('当前为跨队证据回放'))
+            st.caption(t('此页面只用于复核已选中的具体比较证据回合。'))
         elif manual_bundle and data_loaded:
             # Detect showcase bundle
             is_showcase = str(manual_bundle) == str(SHOWCASE_BUNDLE_DIR) if SHOWCASE_BUNDLE_DIR else False
             if is_showcase:
-                st.markdown("### 公开 Showcase")
+                st.markdown(t('### 公开 Showcase'))
                 st.caption(f"{data.team_a} vs {data.team_b} · {data.map_name.replace('de_','').upper()}")
                 st.divider()
-                st.success("📦 公开演示 · 8 Hz 轻量轨迹")
+                st.success(t('📦 公开演示 · 8 Hz 轻量轨迹'))
                 st.caption(
-                    "这是一个真实比赛的全事件轻量还原，用于快速体验回放交互。"
-                    "完整本地 V4 保留更高时基的轨迹；此演示不进入跨队研究结论。"
+                    t('这是一个真实比赛的全事件轻量还原，用于快速体验回放交互。完整本地 V4 保留更高时基的轨迹；此演示不进入跨队研究结论。')
                 )
             else:
-                st.markdown("### 手动回放")
+                st.markdown(t('### 手动回放'))
                 st.caption(f"{data.team_a} vs {data.team_b} · {data.map_name.replace('de_','').upper()}")
                 st.divider()
-                st.success("手动选择")
-                st.caption("选择比赛来源：研究工作台 profile → manifest 中的比赛。")
+                st.success(t('手动选择'))
+                st.caption(t('选择比赛来源：研究工作台 profile → manifest 中的比赛。'))
         else:
-            st.markdown("### 回放")
-            st.caption("请先选择一个已验证比赛")
+            st.markdown(t('### 回放'))
+            st.caption(t('请先选择一个已验证比赛'))
             st.divider()
-            st.caption("从研究工作台选证据行进入，或在本页手动选择比赛。")
+            st.caption(t('从研究工作台选证据行进入，或在本页手动选择比赛。'))
         st.divider()
         if data_loaded:
             st.caption(
-                "地图坐标、击杀、选手轨迹和道具落点均来自绑定的 Demo。"
+                t('地图坐标、击杀、选手轨迹和道具落点均来自绑定的 Demo。')
             )
     else:
-        st.markdown("### 单场工具")
-        st.caption("战术模式 · 复盘报告 · 多场样本")
+        st.markdown(t('### 单场工具'))
+        st.caption(t('战术模式 · 复盘报告 · 多场样本'))
         st.divider()
-        st.caption("这些是单场/单队辅助工具，不构成跨队比较结论。")
+        st.caption(t('这些是单场/单队辅助工具，不构成跨队比较结论。'))
         st.divider()
         if data_loaded:
             st.caption(
-                "地图坐标、击杀、选手轨迹和道具落点均来自本场 demo，不推及战队长期习惯。"
+                t('地图坐标、击杀、选手轨迹和道具落点均来自本场 demo，不推及战队长期习惯。')
             )
 
 # ── 头部 / 比分 ──
 
 st.markdown(
-    """
-    <div class="product-rail">
-      <span><span class="rail-index">CTL</span>&nbsp;&nbsp; 反恐精英战术分析</span>
-      <span class="rail-status">本地语料已载入</span>
-    </div>
-    """,
+    t('\n    <div class="product-rail">\n      <span><span class="rail-index">CTL</span>&nbsp;&nbsp; 反恐精英战术分析</span>\n      <span class="rail-status">本地语料已载入</span>\n    </div>\n    '),
     unsafe_allow_html=True,
 )
 
 # ── 头部 / 比分 ──
 if is_workspace:
     st.markdown(
-        '<div class="kicker"><span class="dot"></span>研究工作台 · 已验证系列</div>',
+        t('<div class="kicker"><span class="dot"></span>研究工作台 · 已验证系列</div>'),
         unsafe_allow_html=True,
     )
     st.title("CS Tactical Lens")
-    st.caption("从同图多场样本中筛选可复核的开局结构，再回到具体 Demo 证据核对。")
+    st.caption(t('从同图多场样本中筛选可复核的开局结构，再回到具体 Demo 证据核对。'))
 elif is_replay_view:
     if evidence_bundle and data_loaded:
         st.markdown(
-            '<div class="kicker"><span class="dot"></span>证据回放 · 跨队样本</div>',
+            t('<div class="kicker"><span class="dot"></span>证据回放 · 跨队样本</div>'),
             unsafe_allow_html=True,
         )
         st.title("CS Tactical Lens")
         st.caption(
-            f"当前页面：{data.team_a} vs {data.team_b} · "
-            f"{data.map_name.replace('de_', '').upper()} · 比较证据回放"
+            t('当前页面：{} vs {} · {} · 比较证据回放', data.team_a, data.team_b, data.map_name.replace('de_', '').upper())
         )
     elif manual_bundle and data_loaded:
         st.markdown(
-            '<div class="kicker"><span class="dot"></span>手动回放 · 当前对局</div>',
+            t('<div class="kicker"><span class="dot"></span>手动回放 · 当前对局</div>'),
             unsafe_allow_html=True,
         )
         st.title("CS Tactical Lens")
-        st.caption(f"当前页面：{data.team_a} vs {data.team_b} · {data.map_name.replace('de_', '').upper()} · 手动回合回放")
+        st.caption(t('当前页面：{} vs {} · {} · 手动回合回放', data.team_a, data.team_b, data.map_name.replace('de_', '').upper()))
     else:
         st.markdown(
             '<div class="kicker"><span class="dot"></span>REPLAY</div>',
             unsafe_allow_html=True,
         )
         st.title("CS Tactical Lens")
-        st.caption("请先选择一个已验证比赛开始回放。")
+        st.caption(t('请先选择一个已验证比赛开始回放。'))
     if data_loaded:
         st.markdown(
             f"""
         <div class="scoreboard">
           <div class="team-block">
             <div class="team-info">
-              <div class="team-label">{'胜者' if winner == data.team_a else ''} TEAM A</div>
+              <div class="team-label">{t('胜者') if winner == data.team_a else ''} TEAM A</div>
               <div class="team-name">{html.escape(data.team_a.upper())}</div>
             </div>
             <div class="team-score-num t">{score_a}</div>
@@ -1621,7 +1329,7 @@ elif is_replay_view:
           <div class="team-block right">
             <div class="team-score-num ct">{score_b}</div>
             <div class="team-info">
-              <div class="team-label">{'胜者' if winner == data.team_b else ''} TEAM B</div>
+              <div class="team-label">{t('胜者') if winner == data.team_b else ''} TEAM B</div>
               <div class="team-name">{html.escape(data.team_b.upper())}</div>
             </div>
           </div>
@@ -1631,19 +1339,21 @@ elif is_replay_view:
         )
 
 screen = st.radio(
-    "页面", ["研究工作台", "回放", "单场工具"], horizontal=True,
+    t('页面'), ["研究工作台", "回放", "单场工具"], horizontal=True,
+    format_func=screen_label,
     label_visibility="collapsed", key="screen"
 )
 
 tool = ""
 if screen == "单场工具":
     st.markdown(
-        '<div class="section-label">单场 / 单队辅助分析</div>',
+        t('<div class="section-label">单场 / 单队辅助分析</div>'),
         unsafe_allow_html=True,
     )
-    st.caption("这些是单场/单队辅助工具，不构成跨队比较结论。")
+    st.caption(t('这些是单场/单队辅助工具，不构成跨队比较结论。'))
     tool = st.radio(
-        "工具", ["战术模式", "复盘报告", "多场样本"], horizontal=True,
+        t('工具'), ["战术模式", "复盘报告", "多场样本"], horizontal=True,
+        format_func=tool_label,
         key="single_match_tool",
     )
 
@@ -1651,7 +1361,7 @@ if screen == "单场工具":
 # 页面 1 — 回合复盘
 # ════════════════════════════════════════════════════════════════════
 if screen == "回放":
-    if data_loaded and st.button("更换比赛", key="change_replay_source"):
+    if data_loaded and st.button(t('更换比赛'), key="change_replay_source"):
         st.session_state.pop("active_replay_bundle", None)
         st.session_state.pop("manual_replay_bundle", None)
         st.rerun()
@@ -1659,17 +1369,14 @@ if screen == "回放":
         replay_event = str(data.metadata.get("event", "跨队证据"))
         replay_date = str(data.metadata.get("date", "")).strip()
         st.info(
-            f"当前回放来自研究工作台证据：{data.team_a} vs {data.team_b} · "
-            f"{replay_event}{f' · {replay_date}' if replay_date else ''}。"
-            "默认单场 Demo 与比较证据 bundle 是两个独立来源；当前页面只用于复核这条已选证据。"
+            t('当前回放来自研究工作台证据：{} vs {} · {}{}。默认单场 Demo 与比较证据 bundle 是两个独立来源；当前页面只用于复核这条已选证据。', data.team_a, data.team_b, replay_event, f' · {replay_date}' if replay_date else '')
         )
     elif manual_bundle and data_loaded:
         st.info(
-            f"当前回放手动选择：{data.team_a} vs {data.team_b} · "
-            f"{data.map_name.replace('de_', '').upper()}。"
+            t('当前回放手动选择：{} vs {} · {}。', data.team_a, data.team_b, data.map_name.replace('de_', '').upper())
         )
     else:
-        st.info("请先进入'研究工作台'从证据行进入，或在本页手动选择比赛开始回放。")
+        st.info(t("请先进入'研究工作台'从证据行进入，或在本页手动选择比赛开始回放。"))
 
         # ── Showcase bundle card (public demo without full corpus) ──
         if SHOWCASE_BUNDLE_DIR.is_dir() and (SHOWCASE_BUNDLE_DIR / "metadata.json").is_file():
@@ -1680,13 +1387,12 @@ if screen == "回放":
                     s_team_b = str(showcase_meta.get("team_b", "?"))
                     s_map = str(showcase_meta.get("map_name", "?")).replace("de_", "").upper()
                     with st.container(border=True):
-                        st.markdown("**📦 公开 Showcase**")
+                        st.markdown(t('**📦 公开 Showcase**'))
                         st.caption(
-                            f"{s_team_a} vs {s_team_b} · {s_map} · "
-                            "8 Hz 轨迹轻量演示"
+                            t('{} vs {} · {} · 8 Hz 轨迹轻量演示', s_team_a, s_team_b, s_map)
                         )
                         if st.button(
-                            f"加载公开 Showcase · {s_team_a} vs {s_team_b} · {s_map}",
+                            t('加载公开 Showcase · {} vs {} · {}', s_team_a, s_team_b, s_map),
                             key="load_showcase_replay",
                         ):
                             st.session_state.pop("active_replay_bundle", None)
@@ -1700,12 +1406,12 @@ if screen == "回放":
         if profiles:
             profile_ids = sorted({str(p["id"]) for p in profiles})
             sel_profile_id = st.selectbox(
-                "选择队伍 series",
+                t('选择队伍 series'),
                 profile_ids,
-                format_func=lambda v: next(
-                    f"{p['team']} · {p['season']} · {p['map'].replace('de_','').title()}"
-                    for p in profiles if p["id"] == v
-                ),
+                format_func=bilingual_formatter(lambda: {
+                    str(p["id"]): f"{p['team']} · {p['season']} · {p['map'].replace('de_','').title()}"
+                    for p in profiles
+                }),
                 key="replay_profile_sel",
             )
             sel_profile = next(p for p in profiles if p["id"] == sel_profile_id)
@@ -1727,15 +1433,16 @@ if screen == "回放":
                             if bp.is_dir():
                                 match_ids.append(str(m["id"]))
                         if not match_ids:
-                            st.caption("此 series 的比赛数据不包含在当前设备中。")
+                            st.caption(t('此 series 的比赛数据不包含在当前设备中。'))
                         else:
                             sel_match_id = st.selectbox(
-                                "选择比赛",
+                                t('选择比赛'),
                                 match_ids,
-                                format_func=lambda v: next(
-                                    f"{m.get('event','?')} vs {m.get('opponent','?')} ({m.get('date','?')})"
-                                    for m in match_list if str(m["id"]) == v
-                                ),
+                                format_func=bilingual_formatter(lambda: {
+                                    str(m["id"]): f"{m.get('event','?')} vs {m.get('opponent','?')} "
+                                    f"({m.get('date','?')})"
+                                    for m in match_list
+                                }),
                                 key="replay_match_sel",
                             )
                             sel_match = next(m for m in match_list if str(m["id"]) == sel_match_id)
@@ -1744,23 +1451,23 @@ if screen == "回放":
                                 bundle_path = Path(bundle_value)
                                 if not bundle_path.is_absolute():
                                     bundle_path = (manifest_path.parent / bundle_path).resolve()
-                                if bundle_path.is_dir() and st.button("加载回放", key="load_manual_replay"):
+                                if bundle_path.is_dir() and st.button(t('加载回放'), key="load_manual_replay"):
                                     st.session_state.pop("active_replay_bundle", None)
                                     st.session_state["manual_replay_bundle"] = str(bundle_path)
                                     st.rerun()
                 except (json.JSONDecodeError, KeyError, TypeError):
-                    st.warning("无法读取比赛 manifest。")
+                    st.warning(t('无法读取比赛 manifest。'))
         st.stop()
 
     if data_loaded and (evidence_bundle or manual_bundle):
         st.markdown(
-            '<div class="section-label">回合回放 · 把结论放回小地图与时间轴</div>',
+            t('<div class="section-label">回合回放 · 把结论放回小地图与时间轴</div>'),
             unsafe_allow_html=True,
         )
     control_a, control_b, control_c, control_d = st.columns([0.8, 1.25, 1.35, 0.7])
     with control_a:
         selected_round = st.selectbox(
-            "回合",
+            t('回合'),
             data.rounds["round"].tolist(),
             format_func=lambda value: f"R{value:02d}",
             key="selected_round",
@@ -1784,31 +1491,31 @@ if screen == "回放":
         st.session_state[time_key] = 0
     selected_second = int(st.session_state[time_key])
     with control_b:
-        playback_mode = st.toggle("连续播放", value=True, key="playback_mode")
+        playback_mode = st.toggle(t('连续播放'), value=True, key="playback_mode")
         if playback_mode:
-            st.caption("在小地图下方播放、暂停或拖动时间轴")
+            st.caption(t('在小地图下方播放、暂停或拖动时间轴'))
         else:
             selected_second = st.slider(
-                "已进行时间（真实秒）",
+                t('已进行时间（真实秒）'),
                 0,
                 maximum_second,
                 step=1,
                 key=time_key,
             )
     with control_c:
-        layer_options = ["击杀位置", "道具落点"] if playback_mode else ["移动轨迹", "击杀位置", "道具落点"]
+        layer_options = [t('击杀位置'), t('道具落点')] if playback_mode else [t('移动轨迹'), t('击杀位置'), t('道具落点')]
         default_layers = [layer for layer in layer_options if layer != "道具落点"]
         layers = st.multiselect(
-            "战术图层",
+            t('战术图层'),
             layer_options,
             default=default_layers,
         )
     with control_d:
-        show_labels = st.toggle("选手名", value=True)
+        show_labels = st.toggle(t('选手名'), value=True)
         show_utility_events = st.toggle(
-            "显示全部普通道具事件",
+            t('显示全部普通道具事件'),
             value=False,
-            help="长枪局的常规烟、闪、雷默认隐藏；打开后可查看完整投掷事件。",
+            help=t('长枪局的常规烟、闪、雷默认隐藏；打开后可查看完整投掷事件。'),
         )
 
     if playback_mode:
@@ -1828,7 +1535,7 @@ if screen == "回放":
             height=780,
             width="stretch",
         )
-        with st.expander("本回合完整事件列表（可选）", expanded=False):
+        with st.expander(t('本回合完整事件列表（可选）'), expanded=False):
             event_panel(
                 data,
                 selected_round,
@@ -1854,10 +1561,9 @@ if screen == "回放":
             )
     round_rail(data, selected_round)
     timeline_events = build_round_timeline(data, selected_round)
-    with st.expander("回合走势详情（可选）", expanded=False):
+    with st.expander(t('回合走势详情（可选）'), expanded=False):
         st.caption(
-            "阶梯线只表示双方存活人数；菱形、下包、拆包和爆炸均来自本回合 Demo 事件，"
-            "不是胜率模型。点击事件节点可把回放跳到对应时刻。"
+            t('阶梯线只表示双方存活人数；菱形、下包、拆包和爆炸均来自本回合 Demo 事件，不是胜率模型。点击事件节点可把回放跳到对应时刻。')
         )
         timeline_state = st.plotly_chart(
             render_round_timeline(
@@ -1879,20 +1585,19 @@ if screen == "回放":
                 st.rerun()
     if playback_mode:
         tickrate = int(data.metadata.get("tickrate", 64))
-        st.caption(f"播放器显示正向进度与本回合总时长；比赛时钟从 1:55 倒计时，下包后切换为 40 秒炸弹时钟。时间按实际比赛时基 {tickrate} tick/s 换算。黄色 = T 方，蓝色 = CT 方；底部回合条严格按获胜阵营着色。道具图层仅用于回放定位，不把常规投掷数量当成效率结论。")
+        st.caption(t('播放器显示正向进度与本回合总时长；比赛时钟从 1:55 倒计时，下包后切换为 40 秒炸弹时钟。时间按实际比赛时基 {} tick/s 换算。黄色 = T 方，蓝色 = CT 方；底部回合条严格按获胜阵营着色。道具图层仅用于回放定位，不把常规投掷数量当成效率结论。', tickrate))
     else:
         tickrate = int(data.metadata.get("tickrate", 64))
-        st.caption(f"时间从冻结阶段结束后开始，按实际比赛时基 {tickrate} tick/s 换算为真实经过秒数。黄色 = T 方，蓝色 = CT 方，红叉 = 被击杀者；空心圆 = 道具最终落点。轨迹显示当前时刻前 8 秒。道具图层仅用于回放定位，不把常规投掷数量当成效率结论。")
+        st.caption(t('时间从冻结阶段结束后开始，按实际比赛时基 {} tick/s 换算为真实经过秒数。黄色 = T 方，蓝色 = CT 方，红叉 = 被击杀者；空心圆 = 道具最终落点。轨迹显示当前时刻前 8 秒。道具图层仅用于回放定位，不把常规投掷数量当成效率结论。', tickrate))
 
     # ── 回合经济证据（冻结结束）面板 ──
     # 仅证据回放且 bundle 包含 economy_snapshots 时展示
     if screen == "回放" and data_loaded and evidence_bundle and not data.economy_snapshots.empty:
         round_snaps = data.economy_snapshots.loc[data.economy_snapshots["round"] == selected_round]
         if not round_snaps.empty:
-            with st.expander("回合经济证据（冻结结束）", expanded=False):
+            with st.expander(t('回合经济证据（冻结结束）'), expanded=False):
                 st.caption(
-                    "这是冻结结束时的可观测装备与账户余额快照。"
-                    "它支持复核经济标签，但不单独证明队伍的购买意图。"
+                    t('这是冻结结束时的可观测装备与账户余额快照。它支持复核经济标签，但不单独证明队伍的购买意图。')
                 )
                 for team_name in (data.team_a, data.team_b):
                     team_snaps = round_snaps.loc[round_snaps["team"] == team_name]
@@ -1910,9 +1615,9 @@ if screen == "回放":
                     )
                     st.markdown(
                         f"**{html.escape(team_name)}** — "
-                        f"{team_econ['label_zh']}（{team_econ['confidence']}）",
+                        f"{label(team_econ['label_zh'])}（{team_econ['confidence']}）",
                     )
-                    st.caption(team_econ["reason"])
+                    st.caption(t(team_econ["reason"]))
                     player_rows = []
                     for _, ps in team_snaps.iterrows():
                         inv_items: list[str] = []
@@ -1950,7 +1655,7 @@ if screen == "回放":
                         cash_str = f"${int(cash_after):,}" if pd.notna(cash_after) else "—"
                         player_rows.append([
                             html.escape(str(ps.get("player", ""))),
-                            html.escape(equip_display) if equip_display else "仅剩近战",
+                            html.escape(equip_display) if equip_display else t('仅剩近战'),
                             equip_str,
                             armor_str,
                             helmet_str,
@@ -1963,72 +1668,60 @@ if screen == "回放":
                         for r in player_rows
                     )
                     table_html = (
-                        '<div class="tactical-table-wrap" style="margin-bottom:0.8rem;">'
-                        '<table class="tactical-table">'
-                        "<thead><tr>"
-                        "<th>选手</th><th>装备</th><th>装备价值</th><th>护甲</th><th>头盔</th><th>拆包器</th><th>余额</th>"
-                        "</tr></thead>"
-                        f"<tbody>{rows_html}</tbody>"
-                        "</table></div>"
+                        t('<div class="tactical-table-wrap" style="margin-bottom:0.8rem;"><table class="tactical-table"><thead><tr><th>选手</th><th>装备</th><th>装备价值</th><th>护甲</th><th>头盔</th><th>拆包器</th><th>余额</th></tr></thead><tbody>{}</tbody></table></div>', rows_html)
                     )
                     st.markdown(table_html, unsafe_allow_html=True)
         else:
-            st.caption("当前回合无冻结结束快照数据。")
+            st.caption(t('当前回合无冻结结束快照数据。'))
 
 # ════════════════════════════════════════════════════════════════════
 # 页面 2 — 单场工具
 # ════════════════════════════════════════════════════════════════════
 elif screen == "单场工具" and tool == "战术模式":
     if not data_loaded:
-        st.info("请先选择一个已验证比赛，再使用战术模式。")
+        st.info(t('请先选择一个已验证比赛，再使用战术模式。'))
         st.stop()
     if data.map_name != "de_mirage":
         st.info(
-            "当前战术模式的中文区域词典与开局结构划分只完成了 Mirage。"
-            "这场比赛仍可在“回放”和“复盘报告”中查看；在对应地图词典完成前，"
-            "这里不会套用 Mirage 区域制造错误结论。"
+            t('当前战术模式的中文区域词典与开局结构划分只完成了 Mirage。这场比赛仍可在“回放”和“复盘报告”中查看；在对应地图词典完成前，这里不会套用 Mirage 区域制造错误结论。')
         )
         st.stop()
     st.markdown(
-        '<div class="section-label">本场战术结构 · 证据只对本场负责</div>',
+        t('<div class="section-label">本场战术结构 · 证据只对本场负责</div>'),
         unsafe_allow_html=True,
     )
     team_col, side_col = st.columns([1.2, 0.75])
     with team_col:
-        focus_team = st.selectbox("分析队伍", [data.team_a, data.team_b])
+        focus_team = st.selectbox(t('分析队伍'), [data.team_a, data.team_b])
     with side_col:
-        selected_side = st.radio("阵营", ["T", "CT"], horizontal=True)
-    st.markdown("## 核心：0:20 接触前开局结构")
+        selected_side = st.radio(t('阵营'), ["T", "CT"], horizontal=True)
+    st.markdown(t('## 核心：0:20 接触前开局结构'))
     st.caption(
-        "这是战术模式的主证据：只看首次交火前的 0:20 快照。人数结构按存活选手在 A 区、B 区、中路和本方出生点附近的数量组成；"
-        "T 方直接写“匪家”，CT 方直接写“警家”。只有相同人数结构至少出现两次，"
-        "才称为本场重复结构。它比较的是区域人数，不要求由同一批选手占据相同点位；它也不解释中期反应或主观战术。"
+        t('这是战术模式的主证据：只看首次交火前的 0:20 快照。人数结构按存活选手在 A 区、B 区、中路和本方出生点附近的数量组成；T 方直接写“匪家”，CT 方直接写“警家”。只有相同人数结构至少出现两次，才称为本场重复结构。它比较的是区域人数，不要求由同一批选手占据相同点位；它也不解释中期反应或主观战术。')
     )
     early_summary = default_formation_summary(data, focus_team, 20.0)
     default_columns = st.columns(2, gap="medium")
     for row, column in zip(early_summary.itertuples(), default_columns, strict=True):
         with column:
             if int(row.valid_rounds) == 0:
-                formation_title = "没有有效样本"
-                formation_summary = "没有仍在进行且可定位的回合。"
-                formation_evidence = "回合证据：无"
+                formation_title = t('没有有效样本')
+                formation_summary = t('没有仍在进行且可定位的回合。')
+                formation_evidence = t('回合证据：无')
             elif bool(row.is_repeated):
                 formation_title = str(row.formation)
                 formation_summary = (
-                    f"{int(row.valid_rounds)} 个有效回合中，这一人数结构出现 "
-                    f"{int(row.count)} 次（{float(row.share):.0%}）。"
+                    t('{} 个有效回合中，这一人数结构出现 {} 次（{}）。', int(row.valid_rounds), int(row.count), format(float(row.share), '.0%'))
                 )
                 formation_evidence = (
-                    "回合证据："
+                    t('回合证据：')
                     + ", ".join(f"R{int(round_num):02d}" for round_num in row.rounds)
                 )
             else:
-                formation_title = "没有重复阵型"
+                formation_title = t('没有重复阵型')
                 formation_summary = (
-                    f"{int(row.valid_rounds)} 个有效回合的 0:20 人数结构各不相同；"
-                    "不从单个回合制造默认站位。"
+                    t('{} 个有效回合的 0:20 人数结构各不相同；不从单个回合制造默认站位。', int(row.valid_rounds))
                 )
-                formation_evidence = "当前完整样本中没有重复证据"
+                formation_evidence = t('当前完整样本中没有重复证据')
             st.markdown(
                 f'<div class="tactical-finding">'
                 f'<div class="finding-kicker">{row.side} SIDE / 0:20</div>'
@@ -2039,9 +1732,9 @@ elif screen == "单场工具" and tool == "战术模式":
                 unsafe_allow_html=True,
             )
 
-    st.markdown("## 首杀转化")
+    st.markdown(t('## 首杀转化'))
     st.caption(
-        "首杀转化只回答本场拿到首杀后是否最终赢下回合，不把它包装成地图控制或战术偏好。"
+        t('首杀转化只回答本场拿到首杀后是否最终赢下回合，不把它包装成地图控制或战术偏好。')
     )
     conversion = entry_conversion_summary(data)
     for row in conversion.itertuples():
@@ -2056,18 +1749,17 @@ elif screen == "单场工具" and tool == "战术模式":
         )
 
     with st.expander(
-        "辅助视图：多回合位置观测（不代表战术习惯）",
+        t('辅助视图：多回合位置观测（不代表战术习惯）'),
         expanded=False,
     ):
         time_col, note_col = st.columns([1.1, 2.0])
         with time_col:
             sample_second = st.slider(
-                "热区取样时刻（回合开始后）", 15, 85, 50, 5
+                t('热区取样时刻（回合开始后）'), 15, 85, 50, 5
             )
         with note_col:
             st.caption(
-                "黄色/蓝色点是按 A、B、中路和其他区域聚合后的空间概览；"
-                "这里不研究每秒站位习惯，只帮助定位值得回放的本场位置证据。"
+                t('黄色/蓝色点是按 A、B、中路和其他区域聚合后的空间概览；这里不研究每秒站位习惯，只帮助定位值得回放的本场位置证据。')
             )
 
         snapshot_rows = control_snapshot(
@@ -2084,47 +1776,41 @@ elif screen == "单场工具" and tool == "战术模式":
                 config={"displayModeBar": False},
             )
             st.caption(
-                f"{focus_team} 本场 {selected_side} 方在 {fmt_time(sample_second)} 的跨回合站位："
-                "地图按 A 区、B 区、中路与其他区域聚合；圆越大表示该区域的位置观测占比越高。"
+                t('{} 本场 {} 方在 {} 的跨回合站位：地图按 A 区、B 区、中路与其他区域聚合；圆越大表示该区域的位置观测占比越高。', focus_team, selected_side, fmt_time(sample_second))
             )
         with right:
-            st.markdown(f"### {fmt_time(sample_second)} 多回合位置观测")
+            st.markdown(t('### {} 多回合位置观测', fmt_time(sample_second)))
             profile = (
                 control_profile(data, focus_team, selected_side, sample_second)
                 .head(8)
                 .copy()
             )
             if profile.empty:
-                st.info("这个时刻没有仍在进行且可定位的回合。可以把时间向前调整。")
+                st.info(t('这个时刻没有仍在进行且可定位的回合。可以把时间向前调整。'))
             else:
                 profile["area"] = profile["area"].map(
-                    lambda value: AREA_LABEL.get(str(value), str(value))
+                    lambda value: label(AREA_LABEL.get(str(value), str(value)))
                 )
                 profile["占比"] = profile.pop("share").map("{:.0%}".format)
                 profile = profile.rename(
-                    columns={"area": "区域", "observations": "位置观测数", "rounds": "覆盖回合"}
+                    columns={"area": t('区域'), "observations": t('位置观测数'), "rounds": t('覆盖回合')}
                 )
                 render_dark_table(profile)
             st.caption(
-                "中文区域名采用国内赛事与 [5E 玩家版 Mirage 报点]"
-                "(https://csgo.5eplay.com/article/5-eplay-product-mirage-csgo-map-point-table)；"
-                "游戏本身没有统一的中文报点词典。"
+                t('中文区域名采用国内赛事与 [5E 玩家版 Mirage 报点](https://csgo.5eplay.com/article/5-eplay-product-mirage-csgo-map-point-table)；游戏本身没有统一的中文报点词典。')
             )
             covered_rounds = int(snapshot_rows["round"].nunique()) if not snapshot_rows.empty else 0
             st.caption(
-                f"把 {focus_team} 作为 {selected_side} 方的 {len(side_rounds)} 个回合都停在 {fmt_time(sample_second)}；"
-                f"其中 {covered_rounds} 个回合仍在进行，共得到 {len(snapshot_rows)} 条存活位置观测。"
-                "这里统计的是站位分布，不代表视野、地图控制或队伍偏好；它是双方十名选手互动后的结果。"
+                t('把 {} 作为 {} 方的 {} 个回合都停在 {}；其中 {} 个回合仍在进行，共得到 {} 条存活位置观测。这里统计的是站位分布，不代表视野、地图控制或队伍偏好；它是双方十名选手互动后的结果。', focus_team, selected_side, len(side_rounds), fmt_time(sample_second), covered_rounds, len(snapshot_rows))
             )
 
-    st.markdown("## 首次交火证据")
+    st.markdown(t('## 首次交火证据'))
     st.caption(
-        f"列出 {focus_team} 作为 {selected_side} 方时每个回合的第一场击杀。"
-        "位置只用于帮助回放定位；它不解释双方为什么在那里，也不等于固定战术。"
+        t('列出 {} 作为 {} 方时每个回合的第一场击杀。位置只用于帮助回放定位；它不解释双方为什么在那里，也不等于固定战术。', focus_team, selected_side)
     )
     contact = opening_contact_evidence(data, focus_team, selected_side)
     if contact.empty:
-        st.info("当前阵营没有可定位的首次交火事件。")
+        st.info(t('当前阵营没有可定位的首次交火事件。'))
     else:
         contact_display = contact.copy()
         contact_display["首杀时间"] = contact_display["seconds"].map(
@@ -2133,23 +1819,23 @@ elif screen == "单场工具" and tool == "战术模式":
         contact_display["首杀方"] = contact_display["first_kill_for"]
         contact_display["位置"] = contact_display.apply(
             lambda row: " → ".join(
-                AREA_LABEL.get(str(area), str(area)) if str(area) else "未知"
+                label(AREA_LABEL.get(str(area), str(area))) if str(area) else t('未知')
                 for area in (row["killer_area"], row["victim_area"])
             ),
             axis=1,
         )
         contact_display["结果"] = contact_display["won_round"].map(
-            {True: "本队获胜", False: "本队失利"}
+            {True: t('本队获胜'), False: t('本队失利')}
         )
         render_dark_table(
             contact_display[["round", "首杀时间", "killer", "victim", "首杀方", "位置", "结果"]]
-            .rename(columns={"round": "回合", "killer": "击杀者", "victim": "被击杀者"})
+            .rename(columns={"round": t('回合'), "killer": t('击杀者'), "victim": t('被击杀者')})
         )
         contact_rounds = contact["round"].astype(int).tolist()
         contact_col, contact_button_col, contact_note_col = st.columns([1.1, 0.85, 2.3])
         with contact_col:
             selected_contact_round = st.selectbox(
-                "回看首次交火",
+                t('回看首次交火'),
                 contact_rounds,
                 format_func=lambda value: f"R{int(value):02d}",
                 key=f"contact_round_{focus_team}_{selected_side}",
@@ -2158,7 +1844,7 @@ elif screen == "单场工具" and tool == "战术模式":
         with contact_button_col:
             st.write("")
             st.button(
-                "打开交火回放",
+                t('打开交火回放'),
                 key=f"open_contact_{focus_team}_{selected_side}",
                 on_click=jump_to_replay,
                 args=(int(selected_contact_round), float(selected_contact["seconds"])),
@@ -2166,30 +1852,25 @@ elif screen == "单场工具" and tool == "战术模式":
             )
         with contact_note_col:
             team_after = (
-                f"{int(selected_contact['team_alive_after_5s'])} 人 · "
-                f"{zone_label_for_side(str(selected_contact['team_zone_after_5s']), selected_side)}"
+                t('{} 人 · {}', int(selected_contact['team_alive_after_5s']), zone_label_for_side(str(selected_contact['team_zone_after_5s']), selected_side))
                 if pd.notna(selected_contact["team_alive_after_5s"])
                 and pd.notna(selected_contact["team_zone_after_5s"])
-                else "样本不足"
+                else t('样本不足')
             )
             opponent_side = "CT" if selected_side == "T" else "T"
             opponent_after = (
-                f"{int(selected_contact['opponent_alive_after_5s'])} 人 · "
-                f"{zone_label_for_side(str(selected_contact['opponent_zone_after_5s']), opponent_side)}"
+                t('{} 人 · {}', int(selected_contact['opponent_alive_after_5s']), zone_label_for_side(str(selected_contact['opponent_zone_after_5s']), opponent_side))
                 if pd.notna(selected_contact["opponent_alive_after_5s"])
                 and pd.notna(selected_contact["opponent_zone_after_5s"])
-                else "样本不足"
+                else t('样本不足')
             )
             st.caption(
-                f"跳到 R{int(selected_contact_round):02d} 的首次交火（"
-                f"{float(selected_contact['seconds']):.1f}s）；首次交火后约 5 秒："
-                f"本队 {team_after}，对手 {opponent_after}。这是状态快照，不是意图判断。"
+                t('跳到 R{} 的首次交火（{}s）；首次交火后约 5 秒：本队 {}，对手 {}。这是状态快照，不是意图判断。', format(int(selected_contact_round), '02d'), format(float(selected_contact['seconds']), '.1f'), team_after, opponent_after)
             )
 
-    st.markdown("## 三阶段站位时间线")
+    st.markdown(t('## 三阶段站位时间线'))
     st.caption(
-        "把同一批回合分别停在 0:20、0:40、1:00，对比站位密度与多人重心。"
-        "它描述可核对的位置变化，不推断队伍主观战术意图。"
+        t('把同一批回合分别停在 0:20、0:40、1:00，对比站位密度与多人重心。它描述可核对的位置变化，不推断队伍主观战术意图。')
     )
     checkpoints = (20.0, 40.0, 60.0)
     timeline_rows = shape_timeline(data, focus_team, selected_side, checkpoints)
@@ -2207,21 +1888,18 @@ elif screen == "单场工具" and tool == "战术模式":
                     config={"displayModeBar": False},
                 )
                 if stage.empty:
-                    st.caption("没有仍在进行且可定位的有效回合。")
+                    st.caption(t('没有仍在进行且可定位的有效回合。'))
                 else:
                     zone_counts = stage["dominant_zone"].value_counts()
                     dominant_zone = str(zone_counts.index[0])
                     dominant_count = int(zone_counts.iloc[0])
                     st.caption(
-                        f"{len(stage)} 个有效回合中，{dominant_count} 个以"
-                        f"{zone_label_for_side(dominant_zone, selected_side)}为多人重心。"
+                        t('{} 个有效回合中，{} 个以{}为多人重心。', len(stage), dominant_count, zone_label_for_side(dominant_zone, selected_side))
                     )
 
-    st.markdown("## 逐回合路线矩阵")
+    st.markdown(t('## 逐回合路线矩阵'))
     st.caption(
-        "每行是一个真实回合，每列是同一个经过时刻。单元格只显示当时的多人重心："
-        f"A = A 区，B = B 区，中 = 中路，散 = 多区并列，"
-        f"{'匪 = 匪家' if selected_side == 'T' else '警 = 警家'}；“—”表示回合已经结束。"
+        t('每行是一个真实回合，每列是同一个经过时刻。单元格只显示当时的多人重心：A = A 区，B = B 区，中 = 中路，散 = 多区并列，{}；“—”表示回合已经结束。', '匪 = 匪家' if selected_side == 'T' else '警 = 警家')
     )
     route_rows = round_routes(data, focus_team, selected_side, checkpoints)
     st.plotly_chart(
@@ -2235,7 +1913,7 @@ elif screen == "单场工具" and tool == "战术模式":
         replay_select_col, replay_button_col, replay_note_col = st.columns([1.1, 0.75, 2.4])
         with replay_select_col:
             matrix_round = st.selectbox(
-                "回看矩阵回合",
+                t('回看矩阵回合'),
                 matrix_rounds,
                 format_func=lambda value: f"R{int(value):02d}",
                 key=f"route_round_{focus_team}_{selected_side}",
@@ -2247,7 +1925,7 @@ elif screen == "单场工具" and tool == "战术模式":
         with replay_button_col:
             st.write("")
             st.button(
-                "打开回放",
+                t('打开回放'),
                 key=f"open_route_{focus_team}_{selected_side}",
                 on_click=jump_to_replay,
                 args=(int(matrix_round), replay_second),
@@ -2255,61 +1933,48 @@ elif screen == "单场工具" and tool == "战术模式":
             )
         with replay_note_col:
             st.caption(
-                f"将跳到 R{int(matrix_round):02d} 的 {fmt_time(replay_second)}；"
-                "可在播放器时间轴继续逐秒核对人员移动，而不是只看这三个采样点。"
+                t('将跳到 R{} 的 {}；可在播放器时间轴继续逐秒核对人员移动，而不是只看这三个采样点。', format(int(matrix_round), '02d'), fmt_time(replay_second))
             )
 
     transitions = shape_transitions(data, focus_team, selected_side, checkpoints)
     repeated_transitions = transitions.loc[transitions["count"] >= 2].copy()
     complete_rounds = int(transitions["count"].sum()) if not transitions.empty else 0
-    st.markdown("### 重复出现的站位序列")
+    st.markdown(t('### 重复出现的站位序列'))
     if complete_rounds == 0:
-        st.info("没有同时覆盖三个时刻的完整回合，因此不生成重复出现序列。")
+        st.info(t('没有同时覆盖三个时刻的完整回合，因此不生成重复出现序列。'))
     elif repeated_transitions.empty:
         st.info(
-            f"{complete_rounds} 个完整回合的三阶段路线全部不同。"
-            "本场没有可重复验证的序列，因此不会把它冒充成“典型战术”。"
+            t('{} 个完整回合的三阶段路线全部不同。本场没有可重复验证的序列，因此不会把它冒充成“典型战术”。', complete_rounds)
         )
     else:
         st.caption(
-            f"只展示至少出现 2 次的完全相同三阶段路线；分母是 {complete_rounds} 个完整回合。"
-            "相同重心序列不代表选手走位和战术细节完全相同。"
+            t('只展示至少出现 2 次的完全相同三阶段路线；分母是 {} 个完整回合。相同重心序列不代表选手走位和战术细节完全相同。', complete_rounds)
         )
         for transition_index, transition in repeated_transitions.head(3).iterrows():
             route_label = zone_sequence_label(str(transition["sequence"]), selected_side)
             evidence_rounds = list(transition["rounds"])
             st.markdown(
-                f'<div class="tactical-finding">'
-                f'<div class="finding-kicker">重复路线 · 单场</div>'
-                f'<div class="finding-title">{html.escape(route_label)}</div>'
-                f'<div class="finding-summary">{int(transition["count"])} 个完整回合重复出现，'
-                f'占完整样本 {float(transition["share"]):.0%}。</div>'
-                f'<div class="finding-sample">回合证据：'
-                f'{html.escape(", ".join(f"R{int(round_num):02d}" for round_num in evidence_rounds))}</div>'
-                f'</div>',
+                t('<div class="tactical-finding"><div class="finding-kicker">重复路线 · 单场</div><div class="finding-title">{}</div><div class="finding-summary">{} 个完整回合重复出现，占完整样本 {}。</div><div class="finding-sample">回合证据：{}</div></div>', html.escape(route_label), int(transition['count']), format(float(transition['share']), '.0%'), html.escape(', '.join((f'R{int(round_num):02d}' for round_num in evidence_rounds)))),
                 unsafe_allow_html=True,
             )
             evidence_columns = st.columns(min(6, len(evidence_rounds)))
             for evidence_index, round_num in enumerate(evidence_rounds):
                 with evidence_columns[evidence_index % len(evidence_columns)]:
                     st.button(
-                        f"回看 R{int(round_num):02d}",
+                        t('回看 R{}', format(int(round_num), '02d')),
                         key=(
                             f"repeat_route_{focus_team}_{selected_side}_"
                             f"{transition_index}_{round_num}"
                         ),
-                        help="跳到 1:00；可在播放器时间轴继续核对 0:20 与 0:40。",
+                        help=t('跳到 1:00；可在播放器时间轴继续核对 0:20 与 0:40。'),
                         on_click=jump_to_replay,
                         args=(int(round_num), 60.0),
                         width="stretch",
                     )
 
-    st.markdown("## 道具直接事件（有限证据）")
+    st.markdown(t('## 道具直接事件（有限证据）'))
     st.caption(
-        "这里只保留 Demo 明确记录的 HE/燃烧弹敌方伤害和闪光助攻。"
-        "烟雾的视线阻断、闪光逼退枪位和协助拿空间都没有可靠事件字段，因此不评分；"
-        "闪光助攻也只覆盖致盲后形成击杀助攻的极窄场景，不能代表闪光价值。"
-        "击杀时间窗、下包关联和“使用道具回合胜率”均已删除。"
+        t('这里只保留 Demo 明确记录的 HE/燃烧弹敌方伤害和闪光助攻。烟雾的视线阻断、闪光逼退枪位和协助拿空间都没有可靠事件字段，因此不评分；闪光助攻也只覆盖致盲后形成击杀助攻的极窄场景，不能代表闪光价值。击杀时间窗、下包关联和“使用道具回合胜率”均已删除。')
     )
     all_utility_outcomes = utility_outcome_data(tool_source)
     side_utility_outcomes = all_utility_outcomes.loc[
@@ -2318,7 +1983,7 @@ elif screen == "单场工具" and tool == "战术模式":
     ].copy()
     efficiency = utility_efficiency_summary(side_utility_outcomes)
     if efficiency.empty:
-        st.info("当前队伍与阵营没有可分析的道具事件。")
+        st.info(t('当前队伍与阵营没有可分析的道具事件。'))
     else:
         efficiency_table = efficiency.copy()
         efficiency_table["道具"] = efficiency_table["grenade_type"].map(UTILITY_LABELS).fillna(
@@ -2327,7 +1992,7 @@ elif screen == "单场工具" and tool == "战术模式":
         efficiency_table["有直接事件的投掷"] = efficiency_table["direct_event_throws"].astype(int)
         efficiency_table["敌方伤害"] = efficiency_table["damage_health"].round().astype(int)
         efficiency_table = efficiency_table.rename(
-            columns={"flash_assists": "闪光助攻"}
+            columns={"flash_assists": t('闪光助攻')}
         )[
             [
                 "道具", "有直接事件的投掷", "敌方伤害", "闪光助攻",
@@ -2346,9 +2011,9 @@ elif screen == "单场工具" and tool == "战术模式":
         ]
         if available_utility:
             selected_utility = st.selectbox(
-                "查看直接事件证据",
+                t('查看直接事件证据'),
                 available_utility,
-                format_func=lambda value: UTILITY_LABELS[value],
+                format_func=utility_formatter,
                 key="utility_direct_evidence_type_v3",
             )
             selected_evidence = direct_evidence.loc[
@@ -2356,27 +2021,22 @@ elif screen == "单场工具" and tool == "战术模式":
             ].sort_values(
                 ["flash_assists", "damage_health"], ascending=False
             ).head(8)
-            st.markdown(f"### {UTILITY_LABELS[selected_utility]} · 可回放直接事件")
+            st.markdown(t('### {} · 可回放直接事件', label(UTILITY_LABELS[selected_utility])))
             evidence_columns = st.columns(4, gap="small")
             for evidence_index, item in enumerate(selected_evidence.itertuples()):
                 direct_bits = []
                 if float(item.damage_health) > 0:
-                    direct_bits.append(f"敌方伤害 {float(item.damage_health):.0f}")
+                    direct_bits.append(t('敌方伤害 {}', format(float(item.damage_health), '.0f')))
                 if int(item.flash_assists) > 0:
-                    direct_bits.append(f"闪光助攻 {int(item.flash_assists)}")
+                    direct_bits.append(t('闪光助攻 {}', int(item.flash_assists)))
                 direct_text = " · ".join(direct_bits)
                 with evidence_columns[evidence_index % 4]:
                     st.markdown(
-                        f'<div class="tactical-finding">'
-                        f'<div class="finding-kicker">R{int(item.round):02d} / {fmt_time(float(item.land_seconds))}</div>'
-                        f'<div class="finding-title">{html.escape(str(item.thrower))}</div>'
-                        f'<div class="finding-summary">{html.escape(direct_text)}</div>'
-                        f'<div class="finding-sample">Demo 直接记录 · 不推断空间收益或因果</div>'
-                        f'</div>',
+                        t('<div class="tactical-finding"><div class="finding-kicker">R{} / {}</div><div class="finding-title">{}</div><div class="finding-summary">{}</div><div class="finding-sample">Demo 直接记录 · 不推断空间收益或因果</div></div>', format(int(item.round), '02d'), fmt_time(float(item.land_seconds)), html.escape(str(item.thrower)), html.escape(direct_text)),
                         unsafe_allow_html=True,
                     )
                     st.button(
-                        f"回看 R{int(item.round):02d}",
+                        t('回看 R{}', format(int(item.round), '02d')),
                         key=f"utility_evidence_{int(item.grenade_id)}",
                         on_click=jump_to_replay,
                         args=(int(item.round), float(item.land_seconds)),
@@ -2388,23 +2048,22 @@ elif screen == "单场工具" and tool == "战术模式":
 # ════════════════════════════════════════════════════════════════════
 elif screen == "单场工具" and tool == "复盘报告":
     if not data_loaded:
-        st.info("请先选择一个已验证比赛，再使用复盘报告。")
+        st.info(t('请先选择一个已验证比赛，再使用复盘报告。'))
         st.stop()
     st.markdown(
-        '<div class="section-label">自动复述 · 每条都可回查</div>',
+        t('<div class="section-label">自动复述 · 每条都可回查</div>'),
         unsafe_allow_html=True,
     )
     focus_team = st.selectbox(
-        "复盘对象",
+        t('复盘对象'),
         [data.team_a, data.team_b] if data else ["—", "—"],
         key="report_team"
     )
     report_col, scope_col = st.columns([1.25, 0.75], gap="large")
     with report_col:
-        st.markdown(f"## {focus_team} · 本场客观摘要")
+        st.markdown(t('## {} · 本场客观摘要', focus_team))
         st.caption(
-            "这里不从下包点、首杀后站位或回合末路线倒推队伍偏好。"
-            "既定战术与默认习惯需要同队、同图、多场比赛的接触前样本。"
+            t('这里不从下包点、首杀后站位或回合末路线倒推队伍偏好。既定战术与默认习惯需要同队、同图、多场比赛的接触前样本。')
         )
         contact_frames = []
         if data:
@@ -2419,36 +2078,30 @@ elif screen == "单场工具" and tool == "复盘报告":
             else pd.DataFrame()
         )
         if all_contact.empty:
-            st.info("本场首次交火证据不足，无法生成摘要 —— 这不代表没有发生交火，而是数据尚不足以可靠定位每次接触。")
+            st.info(t('本场首次交火证据不足，无法生成摘要 —— 这不代表没有发生交火，而是数据尚不足以可靠定位每次接触。'))
         else:
             own_entries = all_contact.loc[all_contact["first_kill_for"] == "本队"]
             converted = int(own_entries["won_round"].sum())
             summary_cols = st.columns(3, gap="small")
             with summary_cols[0]:
-                st.metric("可定位首次交火", f"{len(all_contact)} 回合")
+                st.metric(t('可定位首次交火'), t('{} 回合', len(all_contact)))
             with summary_cols[1]:
-                st.metric("本队拿到首杀", f"{len(own_entries)} 回合")
+                st.metric(t('本队拿到首杀'), t('{} 回合', len(own_entries)))
             with summary_cols[2]:
                 rate = converted / len(own_entries) if len(own_entries) else 0
-                st.metric("首杀后赢下", f"{converted}/{len(own_entries)} · {rate:.0%}")
+                st.metric(t('首杀后赢下'), f"{converted}/{len(own_entries)} · {rate:.0%}")
             st.caption(
-                "这是本场的条件结果：只有在本队实际拿到首杀的回合中统计转化率；"
-                "它不解释首杀之后采取了什么战术。"
+                t('这是本场的条件结果：只有在本队实际拿到首杀的回合中统计转化率；它不解释首杀之后采取了什么战术。')
             )
         findings = tactical_findings(focus_team, tool_source)
         if not findings:
-            st.info("本场没有足够的 T 方先拿首杀样本可汇总；请直接使用回合复盘核对具体过程。")
+            st.info(t('本场没有足够的 T 方先拿首杀样本可汇总；请直接使用回合复盘核对具体过程。'))
         for finding_index, finding in enumerate(findings):
             st.markdown(
-                f'<div class="tactical-finding">'
-                f'<div class="finding-kicker">条件结果 · 单场</div>'
-                f'<div class="finding-title">{html.escape(finding.title)}</div>'
-                f'<div class="finding-summary">{html.escape(finding.summary)}</div>'
-                f'<div class="finding-sample">样本数 {finding.sample_size} · 点击下方证据回到雷达</div>'
-                f'</div>',
+                t('<div class="tactical-finding"><div class="finding-kicker">条件结果 · 单场</div><div class="finding-title">{}</div><div class="finding-summary">{}</div><div class="finding-sample">样本数 {} · 点击下方证据回到雷达</div></div>', html.escape(t(finding.title)), html.escape(t(finding.summary)), finding.sample_size),
                 unsafe_allow_html=True,
             )
-            with st.expander(f"查看 {len(finding.evidence)} 个回合证据", expanded=finding_index == 0):
+            with st.expander(t('查看 {} 个回合证据', len(finding.evidence)), expanded=finding_index == 0):
                 evidence_columns = st.columns(4)
                 for evidence_index, item in enumerate(finding.evidence):
                     with evidence_columns[evidence_index % 4]:
@@ -2462,46 +2115,46 @@ elif screen == "单场工具" and tool == "复盘报告":
                         )
 
         first = first_kill_summary(data)
-        st.markdown("### 首杀证据表")
+        st.markdown(t('### 首杀证据表'))
         evidence = first.copy()
         evidence["entry_rate"] = evidence["entry_rate"].map("{:.0%}".format)
         evidence["median_seconds"] = evidence["median_seconds"].map("{:.1f}".format)
         evidence = evidence.rename(
             columns={
-                "team": "队伍",
-                "first_kills": "首杀",
-                "entry_rate": "首杀回合占比",
-                "median_seconds": "首接触中位秒数",
+                "team": t('队伍'),
+                "first_kills": t('首杀'),
+                "entry_rate": t('首杀回合占比'),
+                "median_seconds": t('首接触中位秒数'),
             }
         )
         render_dark_table(evidence)
 
         if not all_contact.empty:
-            st.markdown("### 交火证据索引")
+            st.markdown(t('### 交火证据索引'))
             contact_display = all_contact.copy()
             contact_display["首杀时间"] = contact_display["seconds"].map(
                 lambda value: f"{int(float(value) // 60)}:{float(value) % 60:04.1f}"
             )
             contact_display["首杀区域"] = contact_display.apply(
                 lambda row: " → ".join(
-                    AREA_LABEL.get(str(area), str(area)) if str(area) else "未知"
+                    label(AREA_LABEL.get(str(area), str(area))) if str(area) else t('未知')
                     for area in (row["killer_area"], row["victim_area"])
                 ),
                 axis=1,
             )
             contact_display["结果"] = contact_display["won_round"].map(
-                {True: "本队获胜", False: "本队失利"}
+                {True: t('本队获胜'), False: t('本队失利')}
             )
             render_dark_table(
                 contact_display[
                     ["side", "round", "首杀时间", "first_kill_for", "killer", "victim", "首杀区域", "结果"]
                 ].rename(
                     columns={
-                        "side": "阵营",
-                        "round": "回合",
-                        "first_kill_for": "首杀方",
-                        "killer": "击杀者",
-                        "victim": "被击杀者",
+                        "side": t('阵营'),
+                        "round": t('回合'),
+                        "first_kill_for": t('首杀方'),
+                        "killer": t('击杀者'),
+                        "victim": t('被击杀者'),
                     }
                 )
             )
@@ -2509,7 +2162,7 @@ elif screen == "单场工具" and tool == "复盘报告":
             report_select_col, report_button_col, report_note_col = st.columns([1.1, 0.85, 2.3])
             with report_select_col:
                 selected_report_round = st.selectbox(
-                    "回看报告证据",
+                    t('回看报告证据'),
                     contact_rounds,
                     format_func=lambda value: f"R{int(value):02d}",
                     key=f"report_contact_round_{focus_team}",
@@ -2520,14 +2173,14 @@ elif screen == "单场工具" and tool == "复盘报告":
             with report_button_col:
                 st.write("")
                 st.button(
-                    "打开交火回放",
+                    t('打开交火回放'),
                     key=f"report_open_contact_{focus_team}",
                     on_click=jump_to_replay,
                     args=(int(selected_report_round), float(selected_report["seconds"])),
                     width="stretch",
                 )
             with report_note_col:
-                after_text = "样本不足"
+                after_text = t('样本不足')
                 if pd.notna(selected_report["team_alive_after_5s"]):
                     team_zone = zone_label_for_side(
                         str(selected_report["team_zone_after_5s"]),
@@ -2538,61 +2191,55 @@ elif screen == "单场工具" and tool == "复盘报告":
                         "CT" if selected_report["side"] == "T" else "T",
                     )
                     after_text = (
-                        f"本队 {int(selected_report['team_alive_after_5s'])} 人 · {team_zone}；"
-                        f"对手 {int(selected_report['opponent_alive_after_5s'])} 人 · {opponent_zone}"
+                        t('本队 {} 人 · {}；对手 {} 人 · {}', int(selected_report['team_alive_after_5s']), team_zone, int(selected_report['opponent_alive_after_5s']), opponent_zone)
                     )
                 st.caption(
-                    f"R{int(selected_report_round):02d} 首次交火后约 5 秒：{after_text}。"
-                    "这是状态快照，不是战术意图判断。"
+                    t('R{} 首次交火后约 5 秒：{}。这是状态快照，不是战术意图判断。', format(int(selected_report_round), '02d'), after_text)
                 )
     with scope_col:
-        st.markdown("## V2 边界")
+        st.markdown(t('## V2 边界'))
         st.markdown(
-            '<div class="scope-line"><span class="scope-mark">✓</span><span>一张真实 demo 的雷达复盘</span></div>',
+            t('<div class="scope-line"><span class="scope-mark">✓</span><span>一张真实 demo 的雷达复盘</span></div>'),
             unsafe_allow_html=True,
         )
         st.markdown(
-            '<div class="scope-line"><span class="scope-mark">✓</span><span>回合、时间、选手轨迹、击杀与道具图层</span></div>',
+            t('<div class="scope-line"><span class="scope-mark">✓</span><span>回合、时间、选手轨迹、击杀与道具图层</span></div>'),
             unsafe_allow_html=True,
         )
         st.markdown(
-            '<div class="scope-line"><span class="scope-mark">✓</span><span>回合事件与条件结果均可跳回证据</span></div>',
+            t('<div class="scope-line"><span class="scope-mark">✓</span><span>回合事件与条件结果均可跳回证据</span></div>'),
             unsafe_allow_html=True,
         )
         st.markdown(
-            '<div class="scope-line"><span class="scope-mark out">—</span><span>当前缺少：跨比赛默认习惯与既定战术判断</span></div>',
+            t('<div class="scope-line"><span class="scope-mark out">—</span><span>当前缺少：跨比赛默认习惯与既定战术判断</span></div>'),
             unsafe_allow_html=True,
         )
         st.markdown(
-            '<div class="scope-line"><span class="scope-mark out">—</span><span>本页不提供：AI 猜测意图、自动评价战术</span></div>',
+            t('<div class="scope-line"><span class="scope-mark out">—</span><span>本页不提供：AI 猜测意图、自动评价战术</span></div>'),
             unsafe_allow_html=True,
         )
         st.markdown(
-            '<div class="scope-line"><span class="scope-mark out">—</span><span>本页不提供：全地图与在线 demo 下载</span></div>',
+            t('<div class="scope-line"><span class="scope-mark out">—</span><span>本页不提供：全地图与在线 demo 下载</span></div>'),
             unsafe_allow_html=True,
         )
         st.markdown(
-            '<div style="margin:0.6rem 0 0.2rem;border-top:1px solid var(--border);padding-top:0.45rem;font-weight:600;font-size:0.84rem;line-height:1.5;color:#aeb9c8;">'
-            '页面分工</div>',
+            t('<div style="margin:0.6rem 0 0.2rem;border-top:1px solid var(--border);padding-top:0.45rem;font-weight:600;font-size:0.84rem;line-height:1.5;color:#aeb9c8;">页面分工</div>'),
             unsafe_allow_html=True,
         )
         st.markdown(
-            '<div style="font-size:0.84rem;line-height:1.55;color:#aeb9c8;padding:0.18rem 0;">'
-            '<b>本页</b>：单场 Demo 的客观摘要、首次交火与条件结果</div>',
+            t('<div style="font-size:0.84rem;line-height:1.55;color:#aeb9c8;padding:0.18rem 0;"><b>本页</b>：单场 Demo 的客观摘要、首次交火与条件结果</div>'),
             unsafe_allow_html=True,
         )
         st.markdown(
-            '<div style="font-size:0.84rem;line-height:1.55;color:#aeb9c8;padding:0.18rem 0;">'
-            '<b>多场样本</b>：同队同图、记录的接触前取样点上的重复结构索引</div>',
+            t('<div style="font-size:0.84rem;line-height:1.55;color:#aeb9c8;padding:0.18rem 0;"><b>多场样本</b>：同队同图、记录的接触前取样点上的重复结构索引</div>'),
             unsafe_allow_html=True,
         )
         st.markdown(
-            '<div style="font-size:0.84rem;line-height:1.55;color:#aeb9c8;padding:0.18rem 0;">'
-            '<b>中期站位变化</b>：十名选手共同作用的快照，不是队伍意图</div>',
+            t('<div style="font-size:0.84rem;line-height:1.55;color:#aeb9c8;padding:0.18rem 0;"><b>中期站位变化</b>：十名选手共同作用的快照，不是队伍意图</div>'),
             unsafe_allow_html=True,
         )
         st.info(
-            f"最终比分已校验：{winner} {max(score_a, score_b)} : {min(score_a, score_b)}。本报告只覆盖 {data.map_name.replace('de_', '').title()}。"
+            t('最终比分已校验：{} {} : {}。本报告只覆盖 {}。', winner, max(score_a, score_b), min(score_a, score_b), data.map_name.replace('de_', '').title())
         )
 
 # ════════════════════════════════════════════════════════════════════
@@ -2600,57 +2247,42 @@ elif screen == "单场工具" and tool == "复盘报告":
 # ════════════════════════════════════════════════════════════════════
 elif screen == "单场工具" and tool == "多场样本":
     st.markdown(
-        '<div class="section-label">系列证据 · 同队同图接触前样本</div>',
+        t('<div class="section-label">系列证据 · 同队同图接触前样本</div>'),
         unsafe_allow_html=True,
     )
     all_profiles = list(available_research_profiles())
     profile_ids = sorted({str(p["id"]) for p in all_profiles})
     sel_series_id = st.selectbox(
-        "选择队伍 series",
+        t('选择队伍 series'),
         profile_ids,
-        format_func=lambda v: next(
-            f"{p['team']} · {p['season']} · {p['map'].replace('de_','').title()}"
-            for p in all_profiles if p["id"] == v
-        ),
+        format_func=bilingual_formatter(lambda: {
+            str(p["id"]): f"{p['team']} · {p['season']} · {p['map'].replace('de_','').title()}"
+            for p in all_profiles
+        }),
         key="series_profile_sel",
     )
     sel_series = next(p for p in all_profiles if p["id"] == sel_series_id)
     try:
         series_meta, opening_samples, opening_profile = load_research_series(str(sel_series["series_dir"]))
     except (FileNotFoundError, json.JSONDecodeError, pd.errors.ParserError) as exc:
-        st.error(f"多场样本尚未准备好：{exc}")
+        st.error(t('多场样本尚未准备好：{}', exc))
     else:
         team_display = html.escape(str(sel_series["team"]))
         season_display = html.escape(str(sel_series["season"]))
         map_display = html.escape(str(sel_series["map"]).replace("de_", "").title())
         st.markdown(f"## {team_display} · {map_display} · {season_display}")
         st.caption(
-            "这里只观察首次实际交火前、指定秒数仍在场的站位结构。"
-            "首次交火指首个敌我伤害事件（没有伤害记录时回退到首杀）；"
-            "人数结构指该样本记录的接触前取样点上仍存活选手的区域计数，二者不是同一时刻。"
-            "它是可追溯样本，不是默认战术判定；经济分类已可用，可按整队装备特征筛选。"
+            t('这里只观察首次实际交火前、指定秒数仍在场的站位结构。首次交火指首个敌我伤害事件（没有伤害记录时回退到首杀）；人数结构指该样本记录的接触前取样点上仍存活选手的区域计数，二者不是同一时刻。它是可追溯样本，不是默认战术判定；经济分类已可用，可按整队装备特征筛选。')
         )
         st.caption(
-            "这里的“可用样本”不是好回合或坏回合：只表示取样时仍有可定位的存活位置，"
-            "且首次交火晚于该取样点。Rush 或早交火回合不是无用，只是不能用于估计接触前开局结构。"
+            t('这里的“可用样本”不是好回合或坏回合：只表示取样时仍有可定位的存活位置，且首次交火晚于该取样点。Rush 或早交火回合不是无用，只是不能用于估计接触前开局结构。')
         )
         st.markdown(
-            f'<div class="series-summary">'
-            f'<span class="stat"><span class="stat-value">{int(series_meta["match_count"])} 场比赛</span></span>'
-            f'<span class="stat-divider">|</span>'
-            f'<span class="stat"><span class="stat-value">{int(series_meta["total_round_samples"])} 个回合样本</span></span>'
-            f'<span class="stat-divider">|</span>'
-            f'<span class="stat"><span class="stat-value">{int(series_meta["eligible_precontact_samples"])} 个接触前有效样本</span></span>'
-            f'<span class="stat-divider">|</span>'
-            f'<span class="stat"><span class="stat-value">{float(series_meta["sample_second"]):.0f}秒取样点</span></span>'
-            f'<span class="stat-divider">|</span>'
-            f'<span class="stat"><span class="stat-value">已分类</span>'
-            f'<span class="stat-label"> 经济范围</span></span>'
-            f'</div>',
+            t('<div class="series-summary"><span class="stat"><span class="stat-value">{} 场比赛</span></span><span class="stat-divider">|</span><span class="stat"><span class="stat-value">{} 个回合样本</span></span><span class="stat-divider">|</span><span class="stat"><span class="stat-value">{} 个接触前有效样本</span></span><span class="stat-divider">|</span><span class="stat"><span class="stat-value">{}秒取样点</span></span><span class="stat-divider">|</span><span class="stat"><span class="stat-value">已分类</span><span class="stat-label"> 经济范围</span></span></div>', int(series_meta['match_count']), int(series_meta['total_round_samples']), int(series_meta['eligible_precontact_samples']), format(float(series_meta['sample_second']), '.0f')),
             unsafe_allow_html=True,
         )
 
-        side = st.radio("查看阵营", ["T", "CT"], horizontal=True, key="series_side")
+        side = st.radio(t('查看阵营'), ["T", "CT"], horizontal=True, key="series_side")
         side_profile_all = opening_profile.loc[opening_profile["side"] == side].copy()
         side_profile_all = side_profile_all.sort_values(
             ["sample_count", "match_count", "formation"], ascending=[False, False, True]
@@ -2664,12 +2296,10 @@ elif screen == "单场工具" and tool == "多场样本":
             side_samples, opening_profile, side
         )
 
-        st.markdown("### 系列证据摘要")
+        st.markdown(t('### 系列证据摘要'))
         if series_summary["top_formation"]:
             top_note = (
-                f"{series_summary['top_formation']}："
-                f"{series_summary['top_formation_count']} 回合 · "
-                f"{series_summary['top_formation_matches']} 场"
+                t('{}：{} 回合 · {} 场', formation(str(series_summary['top_formation'])), series_summary['top_formation_count'], series_summary['top_formation_matches'])
             )
         else:
             top_note = "—"
@@ -2679,40 +2309,27 @@ elif screen == "单场工具" and tool == "多场样本":
             else "—"
         )
         st.markdown(
-            f'<div class="series-summary-card">'
-            f'<div class="ss-item"><span class="ss-value">{series_summary["eligible_samples"]}</span>'
-            f'<span class="ss-label">接触前可用样本</span></div>'
-            f'<div class="ss-item"><span class="ss-value">{series_summary["coverage_matches"]}</span>'
-            f'<span class="ss-label">覆盖比赛</span></div>'
-            f'<div class="ss-item"><span class="ss-value">{series_summary["repeated_3_matches"]}</span>'
-            f'<span class="ss-label">至少覆盖 3 场比赛</span></div>'
-            f'<div class="ss-item"><span class="ss-value">{median_val}</span>'
-            f'<span class="ss-label">首次交火中位</span></div>'
-            f'<div class="ss-note">'
-            f'<span class="ss-top-label">最高频结构：</span>{html.escape(top_note)}'
-            f'</div>'
-            f'</div>',
+            t('<div class="series-summary-card"><div class="ss-item"><span class="ss-value">{}</span><span class="ss-label">接触前可用样本</span></div><div class="ss-item"><span class="ss-value">{}</span><span class="ss-label">覆盖比赛</span></div><div class="ss-item"><span class="ss-value">{}</span><span class="ss-label">至少覆盖 3 场比赛</span></div><div class="ss-item"><span class="ss-value">{}</span><span class="ss-label">首次交火中位</span></div><div class="ss-note"><span class="ss-top-label">最高频结构：</span>{}</div></div>', series_summary['eligible_samples'], series_summary['coverage_matches'], series_summary['repeated_3_matches'], median_val, html.escape(top_note)),
             unsafe_allow_html=True,
         )
         st.caption(
-            "这是重复格局索引，不是默认战术结论。"
-            "上方数字随阵营筛选变化；具体回合可在下方索引中逐条复核。"
+            t('这是重复格局索引，不是默认战术结论。上方数字随阵营筛选变化；具体回合可在下方索引中逐条复核。')
         )
 
         left, right = st.columns([1.45, 0.85], gap="large")
         with left:
             if side_profile.empty:
-                st.info(f"{side} 方没有可用的接触前阵型样本。")
+                st.info(t('{} 方没有可用的接触前阵型样本。', side))
             else:
                 figure = go.Figure(
                     go.Bar(
                         x=side_profile["sample_count"],
-                        y=side_profile["formation"],
+                        y=side_profile["formation"].map(formation),
                         orientation="h",
                         marker_color=T_COLOR if side == "T" else CT_COLOR,
                         text=side_profile["sample_count"],
                         textposition="outside",
-                        hovertemplate="阵型 %{y}<br>有效样本 %{x} 个<extra></extra>",
+                        hovertemplate=t('阵型 %{y}<br>有效样本 %{x} 个<extra></extra>'),
                     )
                 )
                 figure.update_layout(
@@ -2720,18 +2337,17 @@ elif screen == "单场工具" and tool == "多场样本":
                     margin=dict(l=0, r=24, t=18, b=8),
                     paper_bgcolor="rgba(0,0,0,0)",
                     plot_bgcolor="rgba(0,0,0,0)",
-                    xaxis=dict(title="有效回合数", gridcolor="#293040", zeroline=False),
+                    xaxis=dict(title=t('有效回合数'), gridcolor="#293040", zeroline=False),
                     yaxis=dict(title="", autorange="reversed"),
                     font=dict(color="#e1e7ef", family="Inter, sans-serif"),
                     showlegend=False,
                 )
                 st.plotly_chart(figure, width="stretch", config={"displayModeBar": False})
                 st.caption(
-                    f"{side} 方接触前可用样本 {len(valid_side)} 个，覆盖 "
-                    f"{valid_side['match_id'].nunique()} 场比赛；图中只显示出现次数最多的 8 种人数结构。"
+                    t('{} 方接触前可用样本 {} 个，覆盖 {} 场比赛；图中只显示出现次数最多的 8 种人数结构。', side, len(valid_side), valid_side['match_id'].nunique())
                 )
         with right:
-            st.markdown("### 样本边界")
+            st.markdown(t('### 样本边界'))
             boundary_rows = pd.DataFrame(
                 [
                     {"项目": "有效接触前样本", "数量": int(len(valid_side))},
@@ -2741,13 +2357,13 @@ elif screen == "单场工具" and tool == "多场样本":
             )
             render_dark_table(boundary_rows)
             st.caption(
-                "排除的回合不会用最后位置补齐。早于采样时刻已交火的回合，其位置已受对抗影响，"
-                "不能作为接触前开局结构的证据。"
+                t('排除的回合不会用最后位置补齐。早于采样时刻已交火的回合，其位置已受对抗影响，不能作为接触前开局结构的证据。')
             )
 
         st.markdown('<hr class="section-divider">', unsafe_allow_html=True)
-        st.markdown("### 🎯 回合样本索引")
+        st.markdown(t('### 🎯 回合样本索引'))
         # 可用人数结构列表（来自 profile）
+        # "全部结构" stays the sentinel value; format_func renders the label.
         formation_options = ["全部结构"] + sorted(
             side_profile_all["formation"].dropna().unique().tolist()
         )
@@ -2765,36 +2381,36 @@ elif screen == "单场工具" and tool == "多场样本":
             row = side_samples.loc[side_samples["match_id"] == mid].iloc[0]
             match_labels[mid] = f"{row['event']} · vs {row['opponent']} · {row['date']}"
         filter_top, filter_bottom = st.columns([1.3, 1.0], gap="medium")
-        match_options = ["全部比赛"] + unique_match_ids
+        match_options = [t('全部比赛')] + unique_match_ids
         with filter_top:
             selected_match = st.selectbox(
-                "比赛范围",
+                t('比赛范围'),
                 match_options,
-                format_func=lambda value: "全部比赛" if value == "全部比赛" else match_labels.get(value, str(value)),
+                format_func=_match_formatter(match_labels),
                 key=f"series_match_filter_{side}",
             )
         with filter_bottom:
             selected_formation = st.selectbox(
-                "人数结构",
+                t('人数结构'),
                 formation_options,
+                format_func=_formation_option,
                 key=f"series_formation_filter_{side}",
             )
         filter_check_cols = st.columns(2, gap="small")
         with filter_check_cols[0]:
             only_valid = st.checkbox(
-                "只看接触前可用样本",
+                t('只看接触前可用样本'),
                 value=True,
                 key=f"series_valid_filter_{side}",
             )
         with filter_check_cols[1]:
             only_repeated = st.checkbox(
-                "只看“至少覆盖 3 场比赛”的结构",
+                t('只看“至少覆盖 3 场比赛”的结构'),
                 value=False,
                 key=f"series_repeated_filter_{side}",
             )
         st.caption(
-            "“至少覆盖 3 场比赛”表示同一接触前人数结构在至少 3 场不同比赛出现，"
-            "不是一场比赛重复三次，也不代表默认战术。"
+            t('“至少覆盖 3 场比赛”表示同一接触前人数结构在至少 3 场不同比赛出现，不是一场比赛重复三次，也不代表默认战术。')
         )
         # 组合筛选
         indexed_samples = side_samples.copy()
@@ -2813,19 +2429,17 @@ elif screen == "单场工具" and tool == "多场样本":
         # 筛选摘要行
         match_count_display = indexed_samples["match_id"].nunique() if not indexed_samples.empty else 0
         st.markdown(
-            f'<div class="filter-summary">'
-            f'{len(indexed_samples)} 条样本 · 覆盖 {match_count_display} 场比赛'
-            f'</div>',
+            t('<div class="filter-summary">{} 条样本 · 覆盖 {} 场比赛</div>', len(indexed_samples), match_count_display),
             unsafe_allow_html=True,
         )
         if indexed_samples.empty:
-            st.info("当前筛选条件没有样本。尝试放宽比赛或结构筛选，或切换阵营。")
+            st.info(t('当前筛选条件没有样本。尝试放宽比赛或结构筛选，或切换阵营。'))
         else:
             indexed_samples["首次交火"] = indexed_samples["contact_second"].map(
                 lambda value: "—" if pd.isna(value) else f"{float(value):.1f}s"
             )
             indexed_samples["样本状态"] = indexed_samples["sample_eligible"].map(
-                {True: "有效", False: "排除"}
+                {True: t('有效'), False: t('排除')}
             )
             indexed_samples["接触前人数结构"] = indexed_samples["formation"].fillna("—")
             render_dark_table(
@@ -2833,38 +2447,35 @@ elif screen == "单场工具" and tool == "多场样本":
                     ["event", "opponent", "date", "round", "首次交火", "接触前人数结构", "样本状态"]
                 ].rename(
                     columns={
-                        "event": "赛事",
-                        "opponent": "对手",
-                        "date": "日期",
-                        "round": "回合",
+                        "event": t('赛事'),
+                        "opponent": t('对手'),
+                        "date": t('日期'),
+                        "round": t('回合'),
                     }
                 )
             )
             st.caption(
-                f"当前显示 {len(indexed_samples)} 条样本（最多 30 条）。"
-            "这里是跨比赛索引：可看到赛事、回合号、首次交火时间和接触前人数结构；"
-            "完整过程请在“回放”中选择对应本地比赛后复核。"
+                t('当前显示 {} 条样本（最多 30 条）。这里是跨比赛索引：可看到赛事、回合号、首次交火时间和接触前人数结构；完整过程请在“回放”中选择对应本地比赛后复核。', len(indexed_samples))
             )
 
         st.markdown('<hr class="section-divider">', unsafe_allow_html=True)
-        st.markdown("### 📊 阵型证据表")
+        st.markdown(t('### 📊 阵型证据表'))
         if side_profile.empty:
-            st.info("没有阵型证据表可显示。")
+            st.info(t('没有阵型证据表可显示。'))
         else:
             evidence_table = side_profile[["formation", "sample_count", "match_count", "sample_share"]].copy()
             evidence_table["sample_share"] = evidence_table["sample_share"].map("{:.0%}".format)
             evidence_table = evidence_table.rename(
                 columns={
-                    "formation": "接触前人数结构",
-                    "sample_count": "有效回合数",
-                    "match_count": "覆盖比赛数",
-                    "sample_share": "在本阵营有效样本中的占比",
+                    "formation": t('接触前人数结构'),
+                    "sample_count": t('有效回合数'),
+                    "match_count": t('覆盖比赛数'),
+                    "sample_share": t('在本阵营有效样本中的占比'),
                 }
             )
             render_dark_table(evidence_table)
             st.caption(
-                "同一人数结构跨多场出现，只说明它是值得回看的重复格局。"
-                "没有经济局分类、暂停信息和队内语音时，不能从姿势分布推断既定战术。"
+                t('同一人数结构跨多场出现，只说明它是值得回看的重复格局。没有经济局分类、暂停信息和队内语音时，不能从姿势分布推断既定战术。')
             )
 
 # ════════════════════════════════════════════════════════════════════
@@ -2883,51 +2494,19 @@ elif screen == "研究工作台":
     })
     research_team_count = len({_research_team_key(profile["team"]) for profile in research_profiles})
     st.markdown(
-        '<div class="section-label">研究工作台 · 同图跨队接触前结构比较</div>',
+        t('<div class="section-label">研究工作台 · 同图跨队接触前结构比较</div>'),
         unsafe_allow_html=True,
     )
     st.markdown(
-        f"""
-        <div class="workspace-command">
-          <div class="workspace-command-copy">
-            <div class="workspace-command-title">先发现差异，再回到具体回合验证。</div>
-            <div class="workspace-command-summary">
-              将同一地图、相同阵营与经济状态下的接触前结构放到同一口径中比较。
-              这里不猜战术意图，只把重复格局、样本覆盖和可回放证据组织成一条审计路径。
-            </div>
-          </div>
-          <div class="workspace-command-stats">
-            <div class="workspace-command-stat">
-              <span class="stat-name">已验证系列</span>
-              <span class="stat-number">{len(research_profiles)}</span>
-            </div>
-            <div class="workspace-command-stat">
-              <span class="stat-name">样本内队伍</span>
-              <span class="stat-number">{research_team_count}</span>
-            </div>
-            <div class="workspace-command-stat is-live">
-              <span class="stat-name">可比较地图</span>
-              <span class="stat-number">{research_map_count}</span>
-            </div>
-          </div>
-        </div>
-        """,
+        t('\n        <div class="workspace-command">\n          <div class="workspace-command-copy">\n            <div class="workspace-command-title">先发现差异，再回到具体回合验证。</div>\n            <div class="workspace-command-summary">\n              将同一地图、相同阵营与经济状态下的接触前结构放到同一口径中比较。\n              这里不猜战术意图，只把重复格局、样本覆盖和可回放证据组织成一条审计路径。\n            </div>\n          </div>\n          <div class="workspace-command-stats">\n            <div class="workspace-command-stat">\n              <span class="stat-name">已验证系列</span>\n              <span class="stat-number">{}</span>\n            </div>\n            <div class="workspace-command-stat">\n              <span class="stat-name">样本内队伍</span>\n              <span class="stat-number">{}</span>\n            </div>\n            <div class="workspace-command-stat is-live">\n              <span class="stat-name">可比较地图</span>\n              <span class="stat-number">{}</span>\n            </div>\n          </div>\n        </div>\n        ', len(research_profiles), research_team_count, research_map_count),
         unsafe_allow_html=True,
     )
     st.markdown(
-        '<div class="workspace-step"><span>确定比较口径</span></div>',
+        t('<div class="workspace-step"><span>确定比较口径</span></div>'),
         unsafe_allow_html=True,
     )
     st.markdown(
-        """
-        <div class="workspace-scope-label">
-          <div>
-            <div class="scope-title">构建比较</div>
-            <div class="scope-copy">固定地图与双方阵容期，再选择阵营和经济状态。</div>
-          </div>
-          <div class="scope-state">已验证本地系列</div>
-        </div>
-        """,
+        t('\n        <div class="workspace-scope-label">\n          <div>\n            <div class="scope-title">构建比较</div>\n            <div class="scope-copy">固定地图与双方阵容期，再选择阵营和经济状态。</div>\n          </div>\n          <div class="scope-state">已验证本地系列</div>\n        </div>\n        '),
         unsafe_allow_html=True,
     )
     research_ready = len(research_profiles) >= 2
@@ -2935,7 +2514,7 @@ elif screen == "研究工作台":
     selected_profile_b: dict[str, str | int] | None = None
 
     if not research_ready:
-        st.info("当前没有两份可比较的本地 team-map series。请先导入并校验至少两支队伍在同一地图上的完整样本。")
+        st.info(t('当前没有两份可比较的本地 team-map series。请先导入并校验至少两支队伍在同一地图上的完整样本。'))
     else:
         map_values = sorted(
             map_name for map_name in {str(profile["map"]) for profile in research_profiles}
@@ -2947,7 +2526,7 @@ elif screen == "研究工作台":
         scope_top, scope_team_a, scope_vs, scope_team_b = st.columns([0.9, 1.35, 0.25, 1.35], gap="small")
         with scope_top:
             selected_map = st.selectbox(
-                "地图",
+                t('地图'),
                 map_values,
                 format_func=lambda value: str(value).replace("de_", "").title(),
                 key="research_map",
@@ -2966,11 +2545,9 @@ elif screen == "研究工作台":
             st.session_state["research_team_a"] = default_a
         with scope_team_a:
             selected_a_id = st.selectbox(
-                "队伍 A",
+                t('队伍 A'),
                 profile_ids,
-                format_func=lambda value: _research_profile_label(next(
-                    profile for profile in map_profiles if profile["id"] == value
-                )),
+                format_func=bilingual_formatter(lambda: _profile_formatter(map_profiles)),
                 key="research_team_a",
             )
         selected_profile_a = next(profile for profile in map_profiles if profile["id"] == selected_a_id)
@@ -2994,94 +2571,81 @@ elif screen == "研究工作台":
                 st.session_state["research_team_b"] = default_b
             with scope_team_b:
                 selected_b_id = st.selectbox(
-                    "队伍 B",
+                    t('队伍 B'),
                     candidate_b_ids,
-                    format_func=lambda value: _research_profile_label(next(
-                        profile for profile in candidate_b if profile["id"] == value
-                    )),
+                    format_func=bilingual_formatter(
+                        lambda: _profile_formatter(candidate_b)
+                    ),
                     key="research_team_b",
                 )
             selected_profile_b = next(profile for profile in candidate_b if profile["id"] == selected_b_id)
         else:
             research_ready = False
             with scope_team_b:
-                st.caption("该地图暂无第二份可比较 series")
+                st.caption(t('该地图暂无第二份可比较 series'))
 
     filter_side, filter_economy = st.columns([0.7, 1.3], gap="medium")
     with filter_side:
-        side = st.radio("查看阵营", ["T", "CT"], horizontal=True, key="v3_side")
+        side = st.radio(t('查看阵营'), ["T", "CT"], horizontal=True, key="v3_side")
     # ── 经济状态筛选（只影响当前选中的两份 series） ──
     with filter_economy:
+        economy_options = _economy_options()
+        economy_key = f"v3_economy_{side}"
+        # A language switch leaves the previous run's value on the widget.  Map a
+        # stale value onto its equivalent in the new language; only if there is
+        # no equivalent does the control fall back to the first option.
+        if st.session_state.get(economy_key) not in economy_options:
+            stale = st.session_state.get(economy_key)
+            recovered = _ECONOMY_FROM_LABEL.get(stale) or _ECONOMY_TO_ENGLISH.get(stale)
+            if recovered is not None:
+                recovered_label = ECONOMY_FILTER_LABELS.get(recovered, recovered)
+                st.session_state[economy_key] = (
+                    recovered_label if recovered_label in economy_options else economy_options[0]
+                )
+            else:
+                st.session_state[economy_key] = economy_options[0]
         economy_filter = st.selectbox(
-            "经济状态",
-            ECONOMY_FILTER_OPTIONS,
-            key=f"v3_economy_{side}",
+            t('经济状态'),
+            economy_options,
+            key=economy_key,
         )
-    economy_value = _ECONOMY_TO_ENGLISH.get(economy_filter)
+    # The widget holds a rendered label; recover the internal class name.
+    # ECONOMY_FILTER_LABELS maps class → label, so invert it at lookup time.
+    economy_value = _ECONOMY_TO_ENGLISH.get(economy_filter) or next(
+        (cls for cls, rendered in ECONOMY_FILTER_LABELS.items() if rendered == economy_filter),
+        None,
+    )
     obs_second = _OBSERVATION_SECONDS.get(economy_value, 20)
     st.caption(
-        "经济标签描述冻结结束时的装备证据，不等于购买意图或默认战术。"
-        f"当前观察秒数：{obs_second} 秒"
-        f"（{economy_filter}时取样时刻为冻结后 {obs_second} 秒）。"
+        t('经济标签描述冻结结束时的装备证据，不等于购买意图或默认战术。当前观察秒数：{} 秒（{}时取样时刻为冻结后 {} 秒）。', obs_second, label(economy_filter), obs_second)
     )
 
     if research_ready and selected_profile_a and selected_profile_b:
-        left_coverage = _COVERAGE_TIER_LABELS.get(
-            str(selected_profile_a.get("coverage_tier", "")),
-            "待评估",
+        left_coverage = coverage_tier_label(
+            str(selected_profile_a.get("coverage_tier", ""))
         )
-        right_coverage = _COVERAGE_TIER_LABELS.get(
-            str(selected_profile_b.get("coverage_tier", "")),
-            "待评估",
+        right_coverage = coverage_tier_label(
+            str(selected_profile_b.get("coverage_tier", ""))
         )
         map_display = str(selected_profile_a["map"]).replace("de_", "").upper()
         st.markdown(
-            f"""
-            <div class="workspace-duel">
-              <div class="workspace-duel-team">
-                <div class="workspace-duel-side">队伍 A / 本地系列</div>
-                <div class="workspace-duel-name">{html.escape(str(selected_profile_a["team"]))}</div>
-                <div class="workspace-duel-meta">
-                  Series 总计 · <strong>{int(selected_profile_a["match_count"])} 场</strong> ·
-                  {int(selected_profile_a["eligible_samples"])} 个有效样本 ·
-                  {html.escape(left_coverage)}
-                </div>
-              </div>
-              <div class="workspace-duel-center">
-                <div class="workspace-duel-map">{html.escape(map_display)}</div>
-                <div class="workspace-duel-context side-{html.escape(side.lower())}">
-                  {html.escape(side)} side · {html.escape(economy_filter)} · {obs_second}s
-                </div>
-              </div>
-              <div class="workspace-duel-team right">
-                <div class="workspace-duel-side">队伍 B / 本地系列</div>
-                <div class="workspace-duel-name">{html.escape(str(selected_profile_b["team"]))}</div>
-                <div class="workspace-duel-meta">
-                  Series 总计 · <strong>{int(selected_profile_b["match_count"])} 场</strong> ·
-                  {int(selected_profile_b["eligible_samples"])} 个有效样本 ·
-                  {html.escape(right_coverage)}
-                </div>
-              </div>
-            </div>
-            """,
+            t('\n            <div class="workspace-duel">\n              <div class="workspace-duel-team">\n                <div class="workspace-duel-side">队伍 A / 本地系列</div>\n                <div class="workspace-duel-name">{}</div>\n                <div class="workspace-duel-meta">\n                  Series 总计 · <strong>{} 场</strong> ·\n                  {} 个有效样本 ·\n                  {}\n                </div>\n              </div>\n              <div class="workspace-duel-center">\n                <div class="workspace-duel-map">{}</div>\n                <div class="workspace-duel-context side-{}">\n                  {} side · {} · {}s\n                </div>\n              </div>\n              <div class="workspace-duel-team right">\n                <div class="workspace-duel-side">队伍 B / 本地系列</div>\n                <div class="workspace-duel-name">{}</div>\n                <div class="workspace-duel-meta">\n                  Series 总计 · <strong>{} 场</strong> ·\n                  {} 个有效样本 ·\n                  {}\n                </div>\n              </div>\n            </div>\n            ', html.escape(str(selected_profile_a['team'])), int(selected_profile_a['match_count']), int(selected_profile_a['eligible_samples']), html.escape(left_coverage), html.escape(map_display), html.escape(side.lower()), html.escape(side), html.escape(label(economy_filter)), obs_second, html.escape(str(selected_profile_b['team'])), int(selected_profile_b['match_count']), int(selected_profile_b['eligible_samples']), html.escape(right_coverage)),
             unsafe_allow_html=True,
         )
         st.caption(
-            "比较只在同一张地图、相同阵营和接触前取样口径下进行。"
-            "队伍与阵容期来自本地已验证的 series；新增队伍或地图后才会自动成为可选范围。"
+            t('比较只在同一张地图、相同阵营和接触前取样口径下进行。队伍与阵容期来自本地已验证的 series；新增队伍或地图后才会自动成为可选范围。')
         )
 
     if not research_ready or not selected_profile_a or not selected_profile_b:
         st.info(
-            "当前比较范围没有两份可用的同图 series。"
-            "先在上方选择两支有本地完整样本的队伍，或导入新的已校验 team-map series。"
+            t('当前比较范围没有两份可用的同图 series。先在上方选择两支有本地完整样本的队伍，或导入新的已校验 team-map series。')
         )
     else:
         try:
             _, left_samples, _ = load_research_series(str(selected_profile_a["series_dir"]))
             _, right_samples, _ = load_research_series(str(selected_profile_b["series_dir"]))
         except (FileNotFoundError, json.JSONDecodeError, pd.errors.ParserError, UnicodeError) as exc:
-            st.error(f"跨队比较数据读取失败：{exc}")
+            st.error(t('跨队比较数据读取失败：{}', exc))
         else:
             team_samples = {
                 str(selected_profile_a["team"]): left_samples,
@@ -3093,8 +2657,7 @@ elif screen == "研究工作台":
             ]
             if missing_teams:
                 st.info(
-                    f"⚠ {'、'.join(missing_teams)} 数据的 `economy_label` 列不存在，"
-                    "经济状态筛选已跳过。如需经济分类，请运行 Codex 经济快照流程。"
+                    t('⚠ {} 数据的 `economy_label` 列不存在，经济状态筛选已跳过。如需经济分类，请运行 Codex 经济快照流程。', '、'.join(missing_teams))
                 )
             profiles = {
                 team: opening_profile_for_comparison(samples, side)
@@ -3150,13 +2713,12 @@ elif screen == "研究工作台":
                 )
 
             st.markdown(
-                '<div class="workspace-step"><span>读取最强信号</span></div>',
+                t('<div class="workspace-step"><span>读取最强信号</span></div>'),
                 unsafe_allow_html=True,
             )
-            st.markdown("### 同口径开局结构比较")
+            st.markdown(t('### 同口径开局结构比较'))
             st.caption(
-                f"以下只比较 {obs_second} 秒时仍未发生首次交火的有效样本。"
-                "频率是描述性分布，不表示默认战术；首次交火时间只作为同一批样本的另一项可核验指标。"
+                t('以下只比较 {} 秒时仍未发生首次交火的有效样本。频率是描述性分布，不表示默认战术；首次交火时间只作为同一批样本的另一项可核验指标。', obs_second)
             )
 
             if not comparison.empty:
@@ -3171,68 +2733,34 @@ elif screen == "研究工作台":
                 right_signal_count = int(strongest[right_count_key])
                 left_signal_matches = int(strongest[left_match_key])
                 right_signal_matches = int(strongest[right_match_key])
-                signal_formation = html.escape(str(strongest["formation"]))
+                signal_formation = html.escape(formation(str(strongest["formation"])))
                 signal_scope_warning = (
-                    "至少一侧只覆盖 1 场比赛，优先把它视为待复核线索。"
+                    t('至少一侧只覆盖 1 场比赛，优先把它视为待复核线索。')
                     if left_signal_matches <= 1 or right_signal_matches <= 1
-                    else "双方均有跨比赛覆盖，可以继续下钻到具体回合复核。"
+                    else t('双方均有跨比赛覆盖，可以继续下钻到具体回合复核。')
                 )
                 st.markdown(
-                    f"""
-                    <div class="workspace-signal">
-                      <div class="workspace-signal-main">
-                        <div class="workspace-signal-kicker">最大描述性差异 · {obs_label}</div>
-                        <div class="workspace-signal-title">
-                          {signal_formation}
-                          <span class="workspace-signal-value">{signal_value:.0%}</span>
-                        </div>
-                        <div class="workspace-signal-copy">
-                          当前样本中，{html.escape(signal_team)} 在这一结构上的占比更高。
-                          {html.escape(left_team)} 为 {left_signal_share:.0%}，
-                          {html.escape(right_team)} 为 {right_signal_share:.0%}。
-                        </div>
-                      </div>
-                      <div class="workspace-signal-note">
-                        <strong>该结构的证据覆盖</strong>
-                        {html.escape(left_team)}：{left_signal_count} 个样本 / {left_signal_matches} 场<br>
-                        {html.escape(right_team)}：{right_signal_count} 个样本 / {right_signal_matches} 场<br>
-                        {html.escape(signal_scope_warning)}
-                      </div>
-                    </div>
-                    """,
+                    t('\n                    <div class="workspace-signal">\n                      <div class="workspace-signal-main">\n                        <div class="workspace-signal-kicker">最大描述性差异 · {}</div>\n                        <div class="workspace-signal-title">\n                          {}\n                          <span class="workspace-signal-value">{}</span>\n                        </div>\n                        <div class="workspace-signal-copy">\n                          当前样本中，{} 在这一结构上的占比更高。\n                          {} 为 {}，\n                          {} 为 {}。\n                        </div>\n                      </div>\n                      <div class="workspace-signal-note">\n                        <strong>该结构的证据覆盖</strong>\n                        {}：{} 个样本 / {} 场<br>\n                        {}：{} 个样本 / {} 场<br>\n                        {}\n                      </div>\n                    </div>\n                    ', obs_label, signal_formation, format(signal_value, '.0%'), html.escape(signal_team), html.escape(left_team), format(left_signal_share, '.0%'), html.escape(right_team), format(right_signal_share, '.0%'), html.escape(left_team), left_signal_count, left_signal_matches, html.escape(right_team), right_signal_count, right_signal_matches, html.escape(signal_scope_warning)),
                     unsafe_allow_html=True,
                 )
                 st.caption(
-                    "最强差异只用于决定先看哪一组证据；它不是统计显著性结论，也不直接等于战队的固定默认战术。"
+                    t('最强差异只用于决定先看哪一组证据；它不是统计显著性结论，也不直接等于战队的固定默认战术。')
                 )
             else:
-                st.info(f"{side} 方暂无可比较的有效结构样本。")
+                st.info(t('{} 方暂无可比较的有效结构样本。', side))
 
             metrics_html = (
-                '<div class="workspace-metric-grid">'
-                f'<div class="workspace-metric"><div class="workspace-metric-label">{html.escape(left_team)} · {html.escape(side)} samples</div>'
-                f'<div class="workspace-metric-value">{valid_stats[left_team]} / {coverage_stats[left_team]}</div>'
-                '<div class="workspace-metric-note">有效样本 / 覆盖比赛</div></div>'
-                f'<div class="workspace-metric"><div class="workspace-metric-label">{html.escape(right_team)} · {html.escape(side)} samples</div>'
-                f'<div class="workspace-metric-value">{valid_stats[right_team]} / {coverage_stats[right_team]}</div>'
-                '<div class="workspace-metric-note">有效样本 / 覆盖比赛</div></div>'
-                f'<div class="workspace-metric"><div class="workspace-metric-label">{html.escape(left_team)} first contact</div>'
-                f'<div class="workspace-metric-value">{html.escape(contact_stats[left_team])}</div>'
-                '<div class="workspace-metric-note">有效样本内的首次交火中位</div></div>'
-                f'<div class="workspace-metric"><div class="workspace-metric-label">{html.escape(right_team)} first contact</div>'
-                f'<div class="workspace-metric-value">{html.escape(contact_stats[right_team])}</div>'
-                '<div class="workspace-metric-note">有效样本内的首次交火中位</div></div>'
-                '</div>'
+                t('<div class="workspace-metric-grid"><div class="workspace-metric"><div class="workspace-metric-label">{} · {} samples</div><div class="workspace-metric-value">{} / {}</div><div class="workspace-metric-note">有效样本 / 覆盖比赛</div></div><div class="workspace-metric"><div class="workspace-metric-label">{} · {} samples</div><div class="workspace-metric-value">{} / {}</div><div class="workspace-metric-note">有效样本 / 覆盖比赛</div></div><div class="workspace-metric"><div class="workspace-metric-label">{} first contact</div><div class="workspace-metric-value">{}</div><div class="workspace-metric-note">有效样本内的首次交火中位</div></div><div class="workspace-metric"><div class="workspace-metric-label">{} first contact</div><div class="workspace-metric-value">{}</div><div class="workspace-metric-note">有效样本内的首次交火中位</div></div></div>', html.escape(left_team), html.escape(side), valid_stats[left_team], coverage_stats[left_team], html.escape(right_team), html.escape(side), valid_stats[right_team], coverage_stats[right_team], html.escape(left_team), html.escape(contact_stats[left_team]), html.escape(right_team), html.escape(contact_stats[right_team]))
             )
             st.markdown(metrics_html, unsafe_allow_html=True)
 
             st.markdown(
-                '<div class="workspace-step"><span>看分布与证据</span></div>',
+                t('<div class="workspace-step"><span>看分布与证据</span></div>'),
                 unsafe_allow_html=True,
             )
-            st.markdown(f"### {obs_label}人数结构并列表")
+            st.markdown(t('### {}人数结构并列表', obs_label))
             if comparison.empty:
-                st.caption("没有可生成的结构分布表；请切换阵营、经济状态或比较队伍。")
+                st.caption(t('没有可生成的结构分布表；请切换阵营、经济状态或比较队伍。'))
             else:
                 table = comparison[
                     [
@@ -3274,7 +2802,7 @@ elif screen == "研究工作台":
                     delta_cell = f'<span class="{delta_class}">{delta_text}</span>'
                     rows_html += (
                         f"<tr>"
-                        f"<td>{html.escape(str(row['formation']))}</td>"
+                        f"<td>{html.escape(formation(str(row['formation'])))}</td>"
                         f"<td>{html.escape(left_cell)}</td>"
                         f"<td>{html.escape(right_cell)}</td>"
                         f"<td>{html.escape(coverage_cell)}</td>"
@@ -3282,53 +2810,50 @@ elif screen == "研究工作台":
                         f"</tr>"
                     )
                 table_html = (
-                    '<div class="tactical-table-wrap">'
-                    '<table class="tactical-table">'
-                    "<thead><tr>"
-                    f"<th>{obs_label}人数结构</th>"
-                    f"<th>{html.escape(left_team)} 样本 · 占比</th>"
-                    f"<th>{html.escape(right_team)} 样本 · 占比</th>"
-                    f"<th>覆盖场数 {html.escape(left_team)} / {html.escape(right_team)}</th>"
-                    f"<th>占比差（{html.escape(left_team)}−{html.escape(right_team)}）</th>"
-                    "</tr></thead>"
-                    f"<tbody>{rows_html}</tbody>"
-                    "</table></div>"
+                    t('<div class="tactical-table-wrap"><table class="tactical-table"><thead><tr><th>{}人数结构</th><th>{} 样本 · 占比</th><th>{} 样本 · 占比</th><th>覆盖场数 {} / {}</th><th>占比差（{}−{}）</th></tr></thead><tbody>{}</tbody></table></div>', obs_label, html.escape(left_team), html.escape(right_team), html.escape(left_team), html.escape(right_team), html.escape(left_team), html.escape(right_team), rows_html)
                 )
                 st.markdown(table_html, unsafe_allow_html=True)
                 st.caption(
-                    "样本数和占比保留分母与归一化频率；覆盖场数用于判断是否跨比赛重复出现。"
-                    f"占比差 = {left_team} 占比 − {right_team} 占比；正值只表示前者在当前样本中占比更高。"
+                    t('样本数和占比保留分母与归一化频率；覆盖场数用于判断是否跨比赛重复出现。占比差 = {} 占比 − {} 占比；正值只表示前者在当前样本中占比更高。', left_team, right_team)
                 )
 
             st.markdown('<hr class="section-divider">', unsafe_allow_html=True)
             st.markdown(
-                '<div class="workspace-step"><span>回到原始回合</span></div>',
+                t('<div class="workspace-step"><span>回到原始回合</span></div>'),
                 unsafe_allow_html=True,
             )
-            st.markdown("### 回合证据索引")
+            st.markdown(t('### 回合证据索引'))
             st.caption(
-                "这里把比较结果落到赛事、对手、日期和回合号。选中一条后可以载入对应的本地 bundle，回到真实回合复核。"
+                t('这里把比较结果落到赛事、对手、日期和回合号。选中一条后可以载入对应的本地 bundle，回到真实回合复核。')
             )
             formation_options = ["全部结构"] + comparison["formation"].tolist()
             default_evidence_formation = (
                 str(strongest["formation"])
                 if not comparison.empty
-                else "全部结构"
+                else t('全部结构')
             )
+            # The key is language-scoped so a switch creates a fresh widget; the
+            # default-seeding below must use the same key the widget reads.
             evidence_formation_key = f"v3_evidence_formation_{side}"
             if st.session_state.get(evidence_formation_key) not in formation_options:
                 st.session_state[evidence_formation_key] = default_evidence_formation
             evidence_top, evidence_bottom = st.columns([1.2, 1.0], gap="medium")
             with evidence_top:
+                both_teams_label = t('两队')
+                team_options = [both_teams_label, *team_names]
+                if st.session_state.get(f"v3_evidence_team_{side}") not in team_options:
+                    st.session_state[f"v3_evidence_team_{side}"] = team_options[0]
                 evidence_team = st.selectbox(
-                    "证据队伍",
-                    ["两队", *team_names],
+                    t('证据队伍'),
+                    team_options,
                     key=f"v3_evidence_team_{side}",
                 )
+                evidence_team = both_teams_label if evidence_team == both_teams_label else evidence_team
             with evidence_bottom:
                 evidence_formation = st.selectbox(
-                    "证据结构",
+                    t('证据结构'),
                     formation_options,
+                    format_func=_formation_option,
                     key=evidence_formation_key,
                 )
             evidence = comparison_evidence(
@@ -3340,13 +2865,13 @@ elif screen == "研究工作台":
                 limit=40,
             )
             if evidence.empty:
-                team_label = "两队" if evidence_team == "两队" else evidence_team
+                # evidence_team is already the internal key ("两队" / team name).
+                team_label = t('两队') if evidence_team == "两队" else evidence_team
                 structure_note = (
-                    f"，结构「{evidence_formation}」" if evidence_formation != "全部结构" else ""
+                    t('，结构「{}」', formation(evidence_formation)) if evidence_formation != "全部结构" else ""
                 )
                 st.info(
-                    f"{side} 方 · {team_label}{structure_note}：没有匹配的具体回合证据。"
-                    " 尝试选择「全部结构」或「两队」，或切换到另一阵营。"
+                    t('{} 方 · {}{}：没有匹配的具体回合证据。 尝试选择「全部结构」或「两队」，或切换到另一阵营。', side, team_label, structure_note)
                 )
             else:
                 evidence_display = evidence.copy()
@@ -3354,7 +2879,7 @@ elif screen == "研究工作台":
                     lambda value: "—" if pd.isna(value) else f"{float(value):.1f}s"
                 )
                 # Attach economy info from source samples
-                evidence_display["economy_label"] = "不确定"
+                evidence_display["economy_label"] = t('不确定')
                 evidence_display["economy_confidence"] = ""
                 for idx, ev_row in evidence.iterrows():
                     src_team = ev_row["team"]
@@ -3366,27 +2891,28 @@ elif screen == "研究工作台":
                         ]
                         if not src_match.empty:
                             label_raw = src_match["economy_label"].iloc[0]
-                            evidence_display.at[idx, "economy_label"] = ECONOMY_LABEL_ZH.get(str(label_raw), str(label_raw))
+                            evidence_display.at[idx, "economy_label"] = label(ECONOMY_LABEL_ZH.get(str(label_raw), str(label_raw)))
                             if "economy_confidence" in src_samples.columns:
                                 evidence_display.at[idx, "economy_confidence"] = str(src_match["economy_confidence"].iloc[0])
                 display_columns = ["team", "event", "opponent", "date", "round", "side", "formation", "economy_label", "economy_confidence", "contact_second"]
+                evidence_display["formation"] = evidence_display["formation"].map(formation)
                 with st.expander(
-                    f"展开完整证据索引 · {len(evidence_display)} 条",
+                    t('展开完整证据索引 · {} 条', len(evidence_display)),
                     expanded=False,
                 ):
                     render_dark_table(
                         evidence_display[display_columns].rename(
                             columns={
-                                "team": "战队",
-                                "event": "赛事",
-                                "opponent": "对手",
-                                "date": "日期",
-                                "round": "回合",
-                                "side": "阵营",
-                                "formation": f"{obs_label}人数结构",
-                                "economy_label": "经济状态",
-                                "economy_confidence": "置信度",
-                                "contact_second": "首次交火",
+                                "team": t('战队'),
+                                "event": t('赛事'),
+                                "opponent": t('对手'),
+                                "date": t('日期'),
+                                "round": t('回合'),
+                                "side": t('阵营'),
+                                "formation": t('{}人数结构', obs_label),
+                                "economy_label": t('经济状态'),
+                                "economy_confidence": t('置信度'),
+                                "contact_second": t('首次交火'),
                             }
                         )
                     )
@@ -3398,7 +2924,7 @@ elif screen == "研究工作台":
                 )
                 evidence_choices = list(range(len(evidence)))
                 selected_evidence = st.selectbox(
-                    "选择一条回合证据",
+                    t('选择一条回合证据'),
                     evidence_choices,
                     format_func=lambda index: (
                         f"{evidence.iloc[index]['team']} · {evidence.iloc[index]['event']} · "
@@ -3411,7 +2937,7 @@ elif screen == "研究工作台":
                 ct_display = "—" if pd.isna(ct_val) else f"{float(ct_val):.1f}s"
                 raw_date = selected_row.get("date")
                 date_display = (
-                    "日期未知"
+                    t('日期未知')
                     if pd.isna(raw_date)
                     or str(raw_date).strip().casefold() in {"", "nan", "nat", "none"}
                     else html.escape(str(raw_date))
@@ -3419,7 +2945,7 @@ elif screen == "研究工作台":
                 # Look up economy info for the selected row from source samples
                 sel_team = str(selected_row["team"])
                 sel_samples = team_samples.get(sel_team)
-                sel_econ_label = "不确定"
+                sel_econ_label = t('不确定')
                 sel_econ_conf = ""
                 if sel_samples is not None and "economy_label" in sel_samples.columns:
                     sel_match = sel_samples.loc[
@@ -3428,54 +2954,44 @@ elif screen == "研究工作台":
                     ]
                     if not sel_match.empty:
                         raw_label = sel_match["economy_label"].iloc[0]
-                        sel_econ_label = ECONOMY_LABEL_ZH.get(str(raw_label), str(raw_label))
+                        sel_econ_label = label(ECONOMY_LABEL_ZH.get(str(raw_label), str(raw_label)))
                         if "economy_confidence" in sel_samples.columns:
                             sel_econ_conf = str(sel_match["economy_confidence"].iloc[0])
                 econ_display = f"{sel_econ_label}" + (f" · {sel_econ_conf}" if sel_econ_conf else "")
                 st.markdown(
-                    f'<div class="v3-evidence-preview">'
-                    f'<span class="v3-ev-label">选中记录</span><br>'
-                    f"{html.escape(str(selected_row['team']))} · "
-                    f"{html.escape(str(selected_row['event']))} · "
-                    f"vs {html.escape(str(selected_row['opponent']))} · "
-                    f"{date_display} · "
-                    f"R{int(selected_row['round']):02d} · "
-                    f"{html.escape(str(selected_row['formation']))} · "
-                    f"首次交火 {ct_display} · "
-                    f"{html.escape(econ_display)}"
-                    f'</div>',
+                    t('<div class="v3-evidence-preview"><span class="v3-ev-label">选中记录</span><br>{} · {} · vs {} · {} · R{} · {} · 首次交火 {} · {}</div>', html.escape(str(selected_row['team'])), html.escape(str(selected_row['event'])), html.escape(str(selected_row['opponent'])), date_display, format(int(selected_row['round']), '02d'), html.escape(formation(str(selected_row['formation']))), ct_display, html.escape(econ_display)),
                     unsafe_allow_html=True,
                 )
                 selected_bundle = bundle_index.get(str(selected_row["match_id"]))
                 if selected_bundle and st.button(
-                    "打开这条回合证据",
+                    t('打开这条回合证据'),
                     key=f"v3_open_evidence_{side}",
                     type="primary",
                 ):
                     jump_to_series_replay(selected_bundle, int(selected_row["round"]))
                     st.rerun()
                 elif not selected_bundle:
-                    st.warning("这条记录没有找到对应的本地 bundle，保留索引但不伪造回放入口。")
+                    st.warning(t('这条记录没有找到对应的本地 bundle，保留索引但不伪造回放入口。'))
 
     # 证据边界 — 无论数据是否就绪都显示
-    st.markdown("### 证据边界")
+    st.markdown(t('### 证据边界'))
     st.markdown(
-        '<div class="scope-line"><span class="scope-mark">✓</span><span>每条发现带比赛数、有效回合数和具体回合索引</span></div>',
+        t('<div class="scope-line"><span class="scope-mark">✓</span><span>每条发现带比赛数、有效回合数和具体回合索引</span></div>'),
         unsafe_allow_html=True,
     )
     st.markdown(
-        '<div class="scope-line"><span class="scope-mark">✓</span><span>接触前人数结构（秒数随经济状态在 12–20 秒之间）与首次交火时间的描述性比较</span></div>',
+        t('<div class="scope-line"><span class="scope-mark">✓</span><span>接触前人数结构（秒数随经济状态在 12–20 秒之间）与首次交火时间的描述性比较</span></div>'),
         unsafe_allow_html=True,
     )
     st.markdown(
-        '<div class="scope-line"><span class="scope-mark out">—</span><span>重复出现的结构不等于默认战术</span></div>',
+        t('<div class="scope-line"><span class="scope-mark out">—</span><span>重复出现的结构不等于默认战术</span></div>'),
         unsafe_allow_html=True,
     )
     st.markdown(
-        '<div class="scope-line"><span class="scope-mark out">—</span><span>中期站位变化不做队伍意图推断</span></div>',
+        t('<div class="scope-line"><span class="scope-mark out">—</span><span>中期站位变化不做队伍意图推断</span></div>'),
         unsafe_allow_html=True,
     )
     st.markdown(
-        '<div class="scope-line"><span class="scope-mark">✓</span><span>当前比较筛选开放：手枪局 / 全起 / 半起 / 刚枪 / 经济局；混合与不确定标签保留在数据中，但不进入当前比较筛选</span></div>',
+        t('<div class="scope-line"><span class="scope-mark">✓</span><span>当前比较筛选开放：手枪局 / 全起 / 半起 / 刚枪 / 经济局；混合与不确定标签保留在数据中，但不进入当前比较筛选</span></div>'),
         unsafe_allow_html=True,
     )

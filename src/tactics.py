@@ -11,6 +11,7 @@ from dataclasses import dataclass
 
 import pandas as pd
 
+from .i18n import t
 from .schema import MatchData
 
 AREA_GROUP = {
@@ -472,10 +473,15 @@ def build_tactical_findings(data: MatchData, team: str) -> list[TacticalFinding]
         findings.append(TacticalFinding(
             kind="entry_conversion",
             title="T 方先拿首杀后的回合结果",
-            summary=(
-                f"{team} 本场 T 方拿到 {len(earned)} 次首杀，随后赢下 {wins} 回合，"
-                f"条件转化率为 {wins / len(earned):.0%}。"
-                "这是本场结果统计，不解释首杀后的战术选择。"
+            # Built from the sentence catalog so the English summary reads as one
+            # sentence instead of concatenated fragments.
+            summary=t(
+                "{} 本场 T 方拿到 {} 次首杀，随后赢下 {} 回合，条件转化率为 {}。"
+                "这是本场结果统计，不解释首杀后的战术选择。",
+                team,
+                len(earned),
+                wins,
+                f"{wins / len(earned):.0%}",
             ),
             sample_size=len(earned),
             evidence=tuple(

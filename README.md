@@ -79,7 +79,7 @@ V4 作品集版本已经完成：它不再是固定单场演示，而是一套�
 | corpus research profile | **117**（全部被 `discover_research_profiles()` 发现） |
 | 可用比赛地图 | 7（Ancient、Anubis、Dust2、Inferno、Mirage、Nuke、Overpass） |
 | 雷达底图 | 7 张 + 辅助图 |
-| 全量测试 | **352 passed** |
+| 全量测试 | **381 passed**（新增 41 项双语测试） |
 | 发布审计 | **20/20 checks passed** |
 
 V4.1 将界面主题集中到 `assets/theme.css`：研究命令台、最强差异信号、证据入口、回放 HUD 和移动端布局现在共用同一套设计变量与组件规则。详细状态和研究边界参见 [PROJECT.md](PROJECT.md)。
@@ -95,6 +95,28 @@ V4.1 将界面主题集中到 `assets/theme.css`：研究命令台、最强差�
 | **单场工具 → 战术模式** | 仅 Mirage：0:20 重复阵型、首杀转化、多回合位置观测 |
 | **单场工具 → 复盘报告** | 下包终点、T 方首杀转化、首杀后重复重心、0:20 站位结构 |
 | **单场工具 → 多场样本** | 同一队伍在多场比赛中的站位比较 |
+
+### 中英双语界面
+
+侧边栏顶部的 `中文 / English` 可以随时切换界面语言，无需重启；选择保存在当前会话中。英文版是完整翻译，不是部分覆盖：研究工作台、回放、三个单场工具页、图表 hover 文案与回放播放器内的文字都会一起切换。
+
+实现约定（改文案前请先读这条）：
+
+- **中文原文就是目录键。** 界面是在中文基础上写的，所以 `src/i18n.py` 的 `t()` 用中文串本身去 `ENGLISH_CATALOG` 查英文。查不到就返回中文，因此漏翻只会显示中文，不会出现空白面板或 `KeyError`。
+- **`{}` 占位符可以重排。** 翻译可以自由调整语序（`"{} · {} 场"` → `"{} matches · {}"`），调用处不用改。
+- **导航值仍是中文。** `研究工作台 / 回放 / 单场工具` 是内部哨兵值，参与 `==` 比较，所以只翻译可见标签（`format_func`），不改存储值。
+- **表格列名仍是中文。** DataFrame 内部保持统一词表，表头由 `render_dark_table()` 在渲染时翻译。
+
+改完文案后跑这几条（都不需要完整语料）：
+
+```powershell
+python scripts/audit_i18n.py                 # 覆盖 / 占位符 / HTML 标签一致性
+python scripts/i18n/find_bad_translations.py # 占位符数量与原文不一致的条目
+python scripts/i18n/check_english.py         # 真的用英文渲染五个页面并找残留中文
+python -m pytest -q tests/test_i18n.py tests/test_i18n_ui.py
+```
+
+`scripts/i18n/snapshot_ui.py` + `scripts/i18n/diff_snapshots.py` 可以在改动前后对比**中文**渲染结果：中文模式的输出必须逐个元素保持一致，这是双语改造的核心不变量。
 
 ---
 
@@ -248,6 +270,8 @@ reports/                   # 验收与审计报告
 python -m py_compile app.py                          # 编译检查
 python scripts/audit_v4_release.py                   # 发布审计（20/20）
 python -m pytest -q tests/test_replay_state_machine.py  # 回放状态机（34 passed）
-python -m pytest -q                                  # 全量（352 passed）
+python -m pytest -q                                  # 全量（381 passed）
 python -m pytest -q tests/test_showcase_bundle.py    # Showcase 专项（32 passed）
+python -m pytest -q tests/test_i18n.py tests/test_i18n_ui.py  # 双语界面（42 passed）
+python scripts/audit_i18n.py                         # 翻译覆盖与占位符一致性
 ```
