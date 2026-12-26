@@ -110,7 +110,6 @@ PART_TWO: dict[str, str] = {
     '选中记录': 'Selected row',
     '战队': 'Team',
     '赛事': 'Event',
-    '对手': 'Opponent',
     '日期': 'Date',
     '日期未知': 'Date unknown',
     '阵营': 'Side',
@@ -316,7 +315,6 @@ PART_TWO: dict[str, str] = {
         'pre-contact structure. Check the full sequence in Replay against the matching local match.',
     '没有阵型证据表可显示。': 'No formation evidence table to show.',
     '有效样本': 'Valid samples',
-    '有效回合数': 'Valid rounds',
     '覆盖比赛数': 'Matches covered',
     '在本阵营有效样本中的占比': 'Share of valid samples on this side',
     '同一人数结构跨多场出现，只说明它是值得回看的重复格局。没有经济局分类、暂停信息和队内语音时，不能从姿势分布推断既定战术。':

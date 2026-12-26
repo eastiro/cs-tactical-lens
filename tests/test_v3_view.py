@@ -47,7 +47,7 @@ class TestV3PagePresence:
     def test_section_label_rendered(self) -> None:
         at = _v3_page()
         bodies = [str(m.value) for m in at.get("markdown") if m.value]
-        assert any("RESEARCH WORKSPACE" in b for b in bodies), (
+        assert any("研究工作台 · 同图跨队接触前结构比较" in b for b in bodies), (
             "section label not found"
         )
 
@@ -60,7 +60,7 @@ class TestV3PagePresence:
         at = _v3_page()
         bodies = [str(m.value) for m in at.get("markdown") if m.value]
         full = " ".join(bodies)
-        assert "RESEARCH WORKSPACE" in full
+        assert "研究工作台 · 同图跨队接触前结构比较" in full
         assert "TEAM FALCONS" not in full
         assert "TEAM FURIA" not in full
 
@@ -116,7 +116,7 @@ class TestV3DataState:
         at = _v3_page()
         bodies = [str(m.value) for m in at.get("markdown") if m.value]
         full = " ".join(bodies)
-        assert "Largest descriptive gap" in full
+        assert "最大描述性差异" in full
         assert "该结构的证据覆盖" in full
         assert "个样本 /" in full
 
@@ -492,7 +492,7 @@ class TestV3NoRegression:
         at.run(timeout=20)
         assert len(at.exception) == 0, [str(e) for e in at.exception]
         bodies = [str(m.value) for m in at.get("markdown") if m.value]
-        assert any("SERIES EVIDENCE" in b for b in bodies)
+        assert any("系列证据 · 同队同图接触前样本" in b for b in bodies)
 
     def test_report_page_still_works(self) -> None:
         """No-match empty state instead of FURIA–Falcons."""

@@ -23,6 +23,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 os.chdir(PROJECT_ROOT)
 
 from streamlit.testing.v1 import AppTest  # noqa: E402
+
 ELEMENT_KINDS = ("markdown", "caption", "title", "header", "subheader", "info", "warning", "error", "success", "metric")
 
 

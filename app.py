@@ -16,10 +16,10 @@ from src.economy import ECONOMY_LABEL_ZH, ECONOMY_LABELS, classify_team_economy
 from src.i18n import (
     LANGUAGE_LABELS,
     LANGUAGES,
-    is_english,
+    bilingual_formatter,
     formation,
     get_language,
-    bilingual_formatter,
+    is_english,
     label,
     label_formatter,
     normalize_language,

@@ -90,7 +90,7 @@ class TestSeriesPageContent:
         at.run(timeout=20)
         at.run(timeout=10)
         bodies = [str(m.value) for m in at.get("markdown") if m.value]
-        assert any("SERIES EVIDENCE" in b for b in bodies), (
+        assert any("系列证据 · 同队同图接触前样本" in b for b in bodies), (
             "section label not found"
         )
 
