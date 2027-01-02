@@ -1,277 +1,117 @@
-# CS Tactical Lens
+# CS Tactical Lens · Dust2 爆弹前兆台
 
-![Python](https://img.shields.io/badge/python-3.12+-blue)
-![CI](https://github.com/eastiro/cs-tactical-lens/actions/workflows/test.yml/badge.svg)
-![License](https://img.shields.io/badge/license-MIT-green)
-![Streamlit](https://img.shields.io/badge/streamlit-1.48+-red)
-
-一个把真实 CS2 比赛 Demo 转化为**可复核的多场接触前结构比较工作台**的个人数据分析项目。支持跨队伍、跨地图的站位证据提取与回放，所有结论都能回到实际比赛回合、雷达地图与 OB 式装备 HUD 逐秒核对。
-
-V4 作品集版本已经完成：它不再是固定单场演示，而是一套经过 352 项本地测试验证的分析工作台。当前 V4.1 使用集中式 Obsidian 视觉系统统一研究工作台、回放和响应式界面。
-
-> **代码许可证**：项目源代码采用 [MIT License](LICENSE)。
-> **雷达/游戏素材**：不自动属于未来代码许可证，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
-> **研究说明**：参见 [English](docs/RESEARCH_NOTE.md) · [中文](docs/RESEARCH_NOTE_ZH.md)。
+面向 CS2 战术分析的开源研究工作台，**聚焦单一可验证问题**：
+从 2026 年 6 站顶级 Tier-1 线下赛（含**科隆 Major + 新加坡 Major** 双 Major）的 **98 场不重复 `de_dust2` 对局**（2,103 回合、46,632 颗道具）中，提取互斥的 **爆弹大类与内部变体**，并检验 **严格防泄露的前置窗口（`[t_exec - 28s, t_exec - 8s)`，提前 8 秒截断）** 内哪些动作真正能区分对手要打 A 还是打 B，或预示即将爆弹。
 
 ---
 
-## V4 当前能力
+## 核心设计（为什么值得看）
 
-### 研究工作台（Research Workspace）
-
-跨队伍、跨地图的多场接触前结构比较。从已验证的 local corpus 中选择两支队伍和一张地图，即可并排查看双方在**首次实际交火前**的站位分布与重复结构。观察时刻按经济类型使用可解释规则：全起 20 秒、半起 12 秒，手枪/刚枪/Eco 15 秒；未知类型回退到 20 秒。
-
-- 数据单位是 **team × map**（一支队伍 + 一张地图 + 多场比赛）
-- 覆盖标签：**standard**（≥5 场）、**exploratory**（3–4 场）、**insufficient**（<3 场）
-- 每项发现可跳回具体回合的雷达证据回放
-
-### 经济分类
-
-基于冻结结束装备快照的回合经济分级：`full_buy`、`half_buy`、`force_buy`、`eco`、`pistol`。分类由主武器、护甲、装备价值和冻结结束余额等字段上的确定性规则完成，不使用训练模型；置信度与判定原因随数据输出。无可靠装备快照的回合标注为 `unknown/unclassified`，不会冒充完整结论。
-
-### 证据回放 & 手动回放
-
-- **研究证据回放**：从比较证据行进入，锁定具体回合，加载原始 bundle 回放
-- **手动回放**：从 profile → match 选择路径加载任意已验证比赛
-- 两种来源互斥，不会串台
-- 回放包含雷达地图、选手轨迹、击杀位置、道具动画
-
-### OB 式装备 HUD
-
-有 `loadout_events` 的 bundle 自动激活横向装备卡片（左侧 T 方、右侧 CT 方），显示每位选手的当前主武器、投掷物、护甲、装备价值与 freeze-end 余额。
-
-### 战术模式（Mirage）
-
-当前 Mirage 的中文区域词典与开局结构划分已完成。非 Mirage 地图显示边界提示并安全停止，不套用 Mirage 区域制造错误结论。非 Mirage 的回放和复盘报告仍正常可用。
-
-### 刻意不做
-
-- 不输出"默认战术""战队偏好"等无法从接触前站位直接证明的结论
-- 不提供胜率模型、实时赔率或比赛预测
-- 不使用 AI 自动识别战术
-- 不把少量比赛包装成完整战队画像
+1. **互斥 7 大类，消灭碎片与重复**：
+   - **5 大包点爆弹类型**（每回合事件仅归入一类，0 重复、0 小样本大类）：`A 大小夹击 (399)`、`中路夹 B (285)`、`A 小爆弹 (190)`、`B 洞爆弹 (180)`、`A 大爆弹 (86)`。
+   - **2 个剥离的控图类**（不计入爆弹）：`默认控中 / 探测 (1,005)`、`抢 A 大控图 (101，剥离过点烟+蓝车火)`。
+   - 点开任意大类后可按 **常见变体** 下钻筛选雷达投掷→落点弧线与回放回合，并保留 Top 6 原始烟火组合。
+2. **双层防泄露（Anti-Leakage）**：
+   - **时间隔离带**：前置观察窗为 `[t_exec - 28s, t_exec - 8s)`，在爆弹落地前强制留出 **8 秒隔离区**，防止飞行中闪光/烟雾与进点移动泄露。
+   - **空间黑名单**：彻底剔除 `B包点闪`、`B洞烟`、`B门烟`、`沙袋火`、`蓝车火`、`A包点闪` 等执行区近点道具以及包点/B门/A斜坡站位，仅保留匪家、中路、B1、A大外/A小楼梯等前置区域。
+3. **7 类真实结局拆解（100% 合计，告别模糊“没爆弹”）**：
+   - 默认提供 **`真爆弹去向 A : B`**（98 场平时比例 **`59 : 41`**，避免 2–3% 低基准率误导）与 **`全部触发 100% 去向`** 双模式。
+   - 每条信号拆出 7 个真实 CS2 结局：`道具爆 A` / `慢摸干拉 A` / `道具爆 B` / `慢摸干拉 B` / `28s 后爆弹` / `控图交火结束` / `保枪超时`。
+   - 默认折叠出现频率 `≥35%` 的高频默认动作（如 `B二 ≥ 2 人`、`中路有人`、`全起局`），主表只突出真正有区分度的前置动作。
+4. **可直接在图上验证 + 修复真实解析 Bug**：
+   - 点选任意前兆信号即可在右侧 `de_dust2` 雷达上对比 **命中局 TP vs 误报局 FP** 的真实 `[t-28s, t-8s)` T 方站位与前置道具弧线，并一键跳进 4 Hz 回放（双色标出 `前置` 与 `隔离` 区间）。
+   - 修复了 `awpy 2.0.2` 在 `de_dust2` 上 `rounds.bomb_site` 全标为 `B` 的 Bug，改为直接用 `bomb_events.parquet` 下包坐标（`x > 0 → A`、`x < 0 → B`）重算。
+5. **100×+ 轻量化数据流水线**：
+   - 64-tick 原始 `.dem`（单场 360–790 MB）解析降采样为 **4 Hz Zstd Parquet（单场约 1 MB）**，98 场共仅 **`98.6 MB`**；边下载、边对齐简称（如 `FLC → Falcons`、`BCG → BC.Game`）、边删原始 `.dem`；支持通过 Google Colab 免费云端加速解压解析 RAR5 大包（[colab_singapore_dust2.ipynb](scripts/colab_singapore_dust2.ipynb)）。
 
 ---
 
-## 产品工作流
+## 98 场核心发现（2026 年 6 站 Tier-1 线下赛 · 含双 Major）
 
+| 前置信号（`[t-28s, t-8s)`） | 类别 | 提升（相对基准） | 真爆弹 A : B | 全部触发真实去向摘要 |
+|---|---|---:|---:|---|
+| `A大拐角烟 + B二 ≥ 2 人（疑似佯攻）` | 组合习惯 | **8.70×** (`n=36`) | **10 : 90** | 爆B 50.0% + 摸B 13.9%（**63.9%** 打进 B） |
+| `B二/洞外前置集结 ≥ 3 人` | 前置站位 | **3.62×** (`n=1,149`) | **3 : 97** | 爆B 20.8% + 摸B 31.3%（**52.1%** 打进 B） |
+| `前8–28s 匪家A大拐角烟` | 前置道具 | **2.63×** (`n=119`) | **47 : 53** | 相比平时 `59 : 41` 明显偏 B；爆B 15.1% + 摸B 10.9% |
+
+- 已解锁单队前兆（≥6 场）**14 支**：`Falcons (18)`、`Spirit (13)`、`Legacy (11)`、`Aurora (10)`、`MOUZ (10)`、`PARIVISION (9)`、`G2 (9)`、`BetBoom (9)`、`FURIA (8)`、`Vitality (8)`、`Natus Vincere (8)`、`9z (7)`、`The MongolZ (7)`、`FUT (6)`。
+- B 区按比赛分组 5 折整体区分度（AUC）：**0.886**（基准率 `5.7%`，`326 / 5,673` 窗口）。
+
+---
+
+## 数据范围
+
+- **`IEM Cologne Major 2026`（Jun）**：34 场
+- **`PGL Major Singapore 2026`（Nov，Stage 3 + 淘汰赛）**：18 场
+- **`IEM Rio 2026`（Apr）**：17 场
+- **`PGL Bucharest 2026`（Apr）**：15 场
+- **`CS Asia Championships 2026`（May）**：10 场
+- **`PGL Astana 2026`（May）**：4 场
+- **合计**：**98 场 / 2,103 回合 / 46,632 颗道具**（`missing_side_grenades: 0`）。
+- 仓库不提交任何原始 `.dem` 或逐帧 CSV/Parquet（`.gitignore` 已屏蔽 `data/raw/`、`data/processed/`、`data/dust2_compact/`、`data/_tmp_demos/`）。
+
+---
+
+## 目录结构
+
+```text
+cs-demo-analyzer/
+├─ src/dust2_executes/
+│  ├─ catalog.py        # 雷达+Navmesh 核验锚点、变体折叠规则、防泄露黑白名单
+│  └─ engine.py         # 爆弹大类划分、控图剥离、7类结局拆解、Lift/LOMO/分组AUC
+├─ scripts/
+│  ├─ ingest_dust2_corpus.py   # 本地去重转换 + 公开 HF 源流式解析（解析即删 .dem）
+│  ├─ colab_singapore_dust2.ipynb  # Google Colab 免费云端解压解析模板
+│  └─ build_dust2_index.py     # 构建预计算 JSON 索引（data/dust2_index/，约 8.2 MB）
+├─ api/
+│  ├─ main.py           # FastAPI 服务（/api/dust2/* 与静态前端托管）
+│  └─ dust2_service.py  # 索引查询、/tell-visual 实时分布与 4 Hz 回放切片
+├─ web/                 # React 19 + Vite 6 + Tailwind v4 + 原生 Canvas 雷达
+│  ├─ public/favicon.svg
+│  └─ src/components/
+│     ├─ ExecuteLibrary.tsx   # 爆弹类型 + 变体下钻 + 弧线叠加
+│     ├─ EarlyTellsView.tsx   # A:B 二选一 / 100% 7类结局条 / 高频默认折叠 / TP vs FP
+│     ├─ TellMapCanvas.tsx    # 前 8–28s 站位散点与道具弧线雷达叠加
+│     ├─ EvidenceReplay.tsx   # 4 Hz 证据回放（双色标出前置窗与 8s 隔离带）
+│     └─ RadarCanvas.tsx      # 体积烟雾 / 三阶段蔓延燃烧瓶 / 闪光 / HE 炸焰
+└─ tests/
+   └─ test_dust2_executes.py  # 坐标、锚点、防泄露黑名单、控图剥离、Lift/LOMO 与 API 测试
 ```
-原始比赛 Demo（.dem / .rar）
-       ↓
-  规范化 bundle（逐 tick 事件 CSV）
-       ↓
-  import_results.csv（135 已验证）
-       ↓
-  coverage_summary.json → 按场数分档（standard / exploratory / insufficient）
-       ↓
-  team-map research profile（manifest + 三件套）
-       ↓
-  研究工作台 → 跨队比较 → 证据行 → 回放核对
-```
 
 ---
 
-## 数据规模
-
-| 项目 | 数值 |
-|------|------|
-| 已验证地图 Demo / bundle | **135**（0 导入失败） |
-| corpus research profile | **117**（全部被 `discover_research_profiles()` 发现） |
-| 可用比赛地图 | 7（Ancient、Anubis、Dust2、Inferno、Mirage、Nuke、Overpass） |
-| 雷达底图 | 7 张 + 辅助图 |
-| 全量测试 | **381 passed**（新增 41 项双语测试） |
-| 发布审计 | **20/20 checks passed** |
-
-V4.1 将界面主题集中到 `assets/theme.css`：研究命令台、最强差异信号、证据入口、回放 HUD 和移动端布局现在共用同一套设计变量与组件规则。详细状态和研究边界参见 [PROJECT.md](PROJECT.md)。
-
----
-
-## 页面与功能
-
-| 页面 | 功能 |
-|------|------|
-| **研究工作台** | 选队伍 / 地图 / tier → 并排比较双方 0:20 开局结构 → 点击证据行跳转回放 |
-| **回放** | 含雷达、轨迹、击杀、道具动画、装备 HUD 的回合级回放；连续播放或单帧模式 |
-| **单场工具 → 战术模式** | 仅 Mirage：0:20 重复阵型、首杀转化、多回合位置观测 |
-| **单场工具 → 复盘报告** | 下包终点、T 方首杀转化、首杀后重复重心、0:20 站位结构 |
-| **单场工具 → 多场样本** | 同一队伍在多场比赛中的站位比较 |
-
-### 中英双语界面
-
-侧边栏顶部的 `中文 / English` 可以随时切换界面语言，无需重启；选择保存在当前会话中。英文版是完整翻译，不是部分覆盖：研究工作台、回放、三个单场工具页、图表 hover 文案与回放播放器内的文字都会一起切换。
-
-实现约定（改文案前请先读这条）：
-
-- **中文原文就是目录键。** 界面是在中文基础上写的，所以 `src/i18n.py` 的 `t()` 用中文串本身去 `ENGLISH_CATALOG` 查英文。查不到就返回中文，因此漏翻只会显示中文，不会出现空白面板或 `KeyError`。
-- **`{}` 占位符可以重排。** 翻译可以自由调整语序（`"{} · {} 场"` → `"{} matches · {}"`），调用处不用改。
-- **导航值仍是中文。** `研究工作台 / 回放 / 单场工具` 是内部哨兵值，参与 `==` 比较，所以只翻译可见标签（`format_func`），不改存储值。
-- **表格列名仍是中文。** DataFrame 内部保持统一词表，表头由 `render_dark_table()` 在渲染时翻译。
-
-改完文案后跑这几条（都不需要完整语料）：
+## 本地运行与校验
 
 ```powershell
-python scripts/audit_i18n.py                 # 覆盖 / 占位符 / HTML 标签一致性
-python scripts/i18n/find_bad_translations.py # 占位符数量与原文不一致的条目
-python scripts/i18n/check_english.py         # 真的用英文渲染五个页面并找残留中文
-python -m pytest -q tests/test_i18n.py tests/test_i18n_ui.py
+# 1. 转换本地去重语料为 4 Hz Parquet
+python scripts/ingest_dust2_corpus.py local
+
+# 2. （可选）从公开 HF 源增量拉取 2026 Tier-1 de_dust2 .dem（解析完即删）
+python scripts/ingest_dust2_corpus.py fetch --source all
+
+# 3. 构建预计算索引（98 场约 39 秒）
+python scripts/build_dust2_index.py
+
+# 4. 构建前端并启动服务
+cd web
+npm install
+npm run build
+cd ..
+python -m uvicorn api.main:app --host 127.0.0.1 --port 8000
 ```
 
-`scripts/i18n/snapshot_ui.py` + `scripts/i18n/diff_snapshots.py` 可以在改动前后对比**中文**渲染结果：中文模式的输出必须逐个元素保持一致，这是双语改造的核心不变量。
-
----
-
-## 快速开始
-
-### 前提
-
-- Python 3.12+
-- 运行完整回放需要本地已解析的 Demo bundle（见下方"数据边界"）
-
-### 无需完整语料快速体验
-
-仓库包含一个**真实比赛的轻量公开演示**（FURIA vs Falcons · Mirage · 21 回合），位置轨迹降采样至 8 Hz 并压缩存储，全部事件表完整保留。
+校验命令：
 
 ```powershell
-# 启动后无需任何配置即可体验
-python -m streamlit run app.py --server.port 8508
-```
-
-在浏览器中打开 `http://localhost:8508` → 点击**回放** → 点击 **"加载公开 Showcase"** 按钮。即可立即使用雷达回放、道具动画和 OB 式装备 HUD。
-
-> 这是真实比赛的 8 Hz 轻量轨迹版本，用于快速体验回放交互。正式本地 V4 保留 64 tick/s 完整时基。Showcase 不进入跨队研究结论。
-
-### 安装与启动
-
-```powershell
-cd cs-demo-analyzer
-python -m pip install -r requirements.txt
-python -m streamlit run app.py --server.port 8508
-```
-
-或双击项目根目录的 `打开分析台.cmd`。
-
-浏览器访问 `http://localhost:8508`。
-
-### 运行测试
-
-`py_compile` 可在纯代码克隆中运行。完整测试和发布审计包含真实 corpus 契约，需要维护者本地未公开的 `data/processed/`；下列结果是 V4 发布时在完整本地语料上得到的，不代表 GitHub 克隆会自动下载比赛数据。
-
-```powershell
-# 纯代码编译检查
-python -m py_compile app.py
-
-# 维护者完整本地语料：全部测试
-python -m pytest -q
-
-# 维护者完整本地语料：发布审计
-python scripts/audit_v4_release.py
-
-# V4 回放状态机专项
-python -m pytest -q tests/test_replay_state_machine.py
-```
-
-### 构建自己的 profile
-
-```powershell
-# 1. 导入 Demo
-python scripts/import_demo.py path/to/your.dem --output data/processed/your-bundle
-
-# 2. 生成 team-map 系列
-python scripts/build_team_map_series.py data/series/your-team-map.json --output data/series/your-team-map
+ruff check api/main.py api/dust2_service.py src/dust2_executes scripts/ingest_dust2_corpus.py scripts/build_dust2_index.py tests/test_dust2_executes.py
+python -m pytest -q tests/test_dust2_executes.py tests/test_api.py
+cd web && npm run build
 ```
 
 ---
 
-## 数据边界
+## 已知局限
 
-完整本地语料（`data/raw/` ~48 GB + `data/processed/` ~19 GB）**不随仓库分发**。
-
-公开仓库包含：
-
-- 源代码（`app.py`、`src/`、`scripts/`、`tests/`）
-- 轻量聚合 profile（`data/series/`）— team-map 层面的统计摘要，不含逐 tick 数据
-- 地图雷达资产（`data/map_assets/*.png`）— 运行播放器必需
-- 公开仓库不包含带本机绝对路径的 `data/registry/`、`data/catalog/` 和下载工作清单
-
-`data/series/` 可用于阅读轻量聚合结果，但其中指向完整 bundle 的证据回放只有在本地补齐 `data/processed/` 后才能工作。新用户需自行准备合法的 CS2 Demo 文件并按导入流程生成本地数据。Git LFS **不**应用于存储 67 GB 比赛语料。
-
----
-
-## 项目结构
-
-```
-app.py                     # Streamlit 主界面
-assets/
-  theme.css                # V4.1 Obsidian 统一视觉系统
-src/
-  awpy_adapter.py          # Awpy 数据规范化与校验
-  map_geometry.py          # 游戏坐标 → 雷达坐标
-  replay.py                # 回合快照、轨迹与事件
-  round_timeline.py        # 单回合人数曲线与时间线
-  tactics.py               # Mirage 中文区域与战术模式
-  team_map_series.py       # 同队同图多场样本
-  team_map_comparison.py   # 跨队比较
-  loadout_timeline.py      # 装备事件时间线
-  economy.py               # 经济分类
-  analytics.py             # 报告指标
-  schema.py                # 稳定表结构契约
-scripts/
-  import_demo.py           # 单 demo 导入
-  catalog_match_archives.py# 整场包地图索引
-  build_team_map_series.py # team-map profile 构建
-  materialize_corpus_research_profiles.py # corpus 批量物化
-  audit_v4_release.py      # 发布审计
-data/
-  series/                  # team-map 聚合 profile（可提交）
-  map_assets/              # 雷达底图与坐标参数（可提交）
-  registry/                # 本地注册表，含本机路径（不提交）
-  catalog/                 # 本地地图索引，含本机路径（不提交）
-  processed/               # 规范化 bundle（本地，不提交）
-  raw/                     # 原始 Demo 与比赛包（本地，不提交）
-tests/                     # 测试
-docs/
-  RESEARCH_NOTE.md         # 研究说明（英文）
-  RESEARCH_NOTE_ZH.md      # 研究说明（中文）
-  RELEASE_NOTES_V4.md      # V4 发布说明
-  GITHUB_RELEASE_CHECKLIST.md  # 发布前检查清单
-THIRD_PARTY_NOTICES.md     # 第三方声明与素材权利
-reports/                   # 验收与审计报告
-```
-
----
-
-## V4 停止条件与 V5 方向
-
-### V4 边界
-
-- 数据源为本地已下载的 CS2 Demo，非实时流
-- Mirage 中文区域词典已完成；其余 6 张比赛地图保留边界提示
-- 比较只在相同地图和相同经济观察口径内进行；不同队伍样本量由 coverage tier 明示
-
-### V5（生产化路线，非未修 Bug）
-
-- 自动抓取与增量解析管道
-- 对象存储管理本地语料
-- 时间窗口支持（选阵容期而非全部混在一起）
-- 更多地图的中文区域词典
-- 可配置的经济观察秒数分层
-
----
-
-## 免责声明
-
-本工具与 Valve Corporation、赛事主办方、HLTV.org **无任何隶属关系**。比赛 Demo 文件、游戏素材和战队名称的权利归各自权利人所有。项目使用 Awpy（MIT）完成 Demo 解析与相关 artifact 工作流；雷达图所含游戏图像权利仍归其原权利人，不自动属于项目代码许可证。详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
-
----
-
-## 验证
-
-```powershell
-python -m py_compile app.py                          # 编译检查
-python scripts/audit_v4_release.py                   # 发布审计（20/20）
-python -m pytest -q tests/test_replay_state_machine.py  # 回放状态机（34 passed）
-python -m pytest -q                                  # 全量（381 passed）
-python -m pytest -q tests/test_showcase_bundle.py    # Showcase 专项（32 passed）
-python -m pytest -q tests/test_i18n.py tests/test_i18n_ui.py  # 双语界面（42 passed）
-python scripts/audit_i18n.py                         # 翻译覆盖与占位符一致性
-```
+- 单队样本目前 6–18 场，跨队共性已稳，但个别战队的独门套路仍需继续扩充样本（界面已标注 `小样本` 警告）。
+- `positions.parquet` 不含 `z` 轴坐标，不做虚假的多层高度切换。
+- 本项目仅做统计归因与复盘验证，不承诺实时局内绝对预测。

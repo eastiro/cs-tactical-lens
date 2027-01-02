@@ -18,6 +18,7 @@ from __future__ import annotations
 from .i18n_catalog_part2 import PART_TWO
 from .i18n_catalog_part3 import PART_THREE
 from .i18n_catalog_part4 import PART_FOUR
+from .i18n_catalog_part5 import PART_FIVE
 from .i18n_labels import LABEL_CATALOG, PLAYER_CATALOG
 
 ENGLISH_CATALOG: dict[str, str] = {
@@ -198,5 +199,6 @@ ENGLISH_CATALOG: dict[str, str] = {
 ENGLISH_CATALOG.update(PART_TWO)
 ENGLISH_CATALOG.update(PART_THREE)
 ENGLISH_CATALOG.update(PART_FOUR)
+ENGLISH_CATALOG.update(PART_FIVE)
 
 __all__ = ["ENGLISH_CATALOG", "LABEL_CATALOG", "PLAYER_CATALOG"]

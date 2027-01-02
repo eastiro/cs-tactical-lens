@@ -14,6 +14,16 @@ from typing import Any
 
 import pandas as pd
 
+from .weapons import (
+    GRENADE_WORDS as _GRENADE_WORDS,
+)
+from .weapons import (
+    clean_item_name as _clean_item,
+)
+from .weapons import (
+    weapon_tier as _weapon_tier,
+)
+
 ECONOMY_LABELS = (
     "pistol",
     "full_buy",
@@ -34,35 +44,6 @@ ECONOMY_LABEL_ZH = {
     "unknown": "不确定",
 }
 
-_RIFLES = {
-    "ak-47", "m4a1", "m4a1-s", "m4a4", "galil ar", "famas",
-    "aug", "sg 553", "ssg 08", "scar-20", "g3sg1",
-}
-_SNIPERS = {"awp"}
-_SMGS_SHOTGUNS = {
-    "mac-10", "mp9", "mp7", "mp5-sd", "ump-45", "p90", "pp-bizon",
-    "nova", "xm1014", "mag-7", "sawed-off",
-}
-_UPGRADED_PISTOLS = {
-    "p250", "cz75-auto", "five-seven", "tec-9", "desert eagle", "r8 revolver",
-}
-_STARTER_PISTOLS = {"glock-18", "usp-s", "usp", "p2000", "dual berettas"}
-_IGNORED_ITEMS = {
-    "knife", "karambit", "m9 bayonet", "butterfly knife", "bayonet",
-    "flip knife", "gut knife", "huntsman knife", "falchion knife",
-    "shadow daggers", "navaja knife", "stiletto knife", "talon knife",
-    "skeleton knife", "paracord knife", "survival knife", "nomad knife",
-    "classic knife", "c4", "c4 explosive",
-}
-_GRENADE_WORDS = {
-    "grenade", "flashbang", "smoke", "molotov", "incendiary", "hegrenade",
-    "decoy", "breach charge", "fire bomb",
-}
-
-
-def _clean_item(value: Any) -> str:
-    return " ".join(str(value).strip().lower().replace("_", "-").split())
-
 
 def normalise_inventory(value: Any) -> tuple[str, ...]:
     """Return a stable tuple from Awpy lists or CSV-serialised lists."""
@@ -81,23 +62,6 @@ def normalise_inventory(value: Any) -> tuple[str, ...]:
         if isinstance(parsed, (list, tuple, set)):
             return tuple(_clean_item(item) for item in parsed if str(item).strip())
     return ( _clean_item(text), )
-
-
-def _weapon_tier(item: str) -> str | None:
-    item = _clean_item(item)
-    if not item or item in _IGNORED_ITEMS or any(word in item for word in _GRENADE_WORDS):
-        return None
-    if item in _RIFLES:
-        return "rifle"
-    if item in _SNIPERS:
-        return "sniper"
-    if item in _SMGS_SHOTGUNS:
-        return "smg_shotgun"
-    if item in _UPGRADED_PISTOLS:
-        return "upgraded_pistol"
-    if item in _STARTER_PISTOLS:
-        return "starter_pistol"
-    return "unknown_weapon"
 
 
 def classify_player_loadout(row: Mapping[str, Any]) -> dict[str, Any]:

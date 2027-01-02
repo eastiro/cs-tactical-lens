@@ -48,28 +48,28 @@
     },
     {
       "id": "iem-cologne-major-2026-falcons-vs-monte",
-      "bundle": "..\\processed\\falcons-2026-karrigan\\iem-cologne-major-2026-falcons-vs-monte\\de_mirage",
+      "bundle": "..\\processed\\iem-cologne-major-2026-corpus\\2394982\\de_mirage",
       "opponent": "Monte",
       "event": "IEM Cologne Major 2026",
       "date": "2026-06-13"
     },
     {
       "id": "iem-cologne-major-2026-natus-vincere-vs-falcons",
-      "bundle": "..\\processed\\falcons-2026-karrigan\\iem-cologne-major-2026-natus-vincere-vs-falcons\\de_mirage",
+      "bundle": "..\\processed\\iem-cologne-major-2026-corpus\\2394991\\de_mirage",
       "opponent": "Natus Vincere",
       "event": "IEM Cologne Major 2026",
       "date": "2026-06-14"
     },
     {
       "id": "iem-cologne-major-2026-spirit-vs-falcons",
-      "bundle": "..\\processed\\falcons-2026-karrigan\\iem-cologne-major-2026-spirit-vs-falcons\\de_mirage",
+      "bundle": "..\\processed\\iem-cologne-major-2026-corpus\\2395001\\de_mirage",
       "opponent": "Spirit",
       "event": "IEM Cologne Major 2026",
       "date": "2026-06-20"
     },
     {
       "id": "iem-cologne-major-2026-furia-vs-falcons",
-      "bundle": "..\\processed\\falcons-2026-karrigan\\iem-cologne-major-2026-furia-vs-falcons\\de_mirage",
+      "bundle": "..\\processed\\iem-cologne-major-2026-corpus\\2395002\\de_mirage",
       "opponent": "FURIA",
       "event": "IEM Cologne Major 2026",
       "date": "2026-06-21"

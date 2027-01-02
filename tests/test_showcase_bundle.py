@@ -16,8 +16,6 @@ from unittest.mock import patch
 
 import pandas as pd
 import pytest
-from helpers import load_manual_bundle
-from streamlit.testing.v1 import AppTest
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SHOWCASE_DIR = PROJECT_ROOT / "data" / "showcase" / "furia-falcons-mirage"
@@ -288,96 +286,11 @@ class TestShowcaseSize:
         assert manifest.get("position_sampling_hz") == 8
 
 
-# ═════════════════════════════════════════════════════════════════════
-# R7: AppTest — Empty replay page shows showcase button
-# ═════════════════════════════════════════════════════════════════════
-
-
-class TestShowcaseButtonAppears:
-    """The showcase button appears on the empty replay page."""
-
-    def test_showcase_button_exists(self) -> None:
-        at = AppTest.from_file(str(PROJECT_ROOT / "app.py"))
-        at.run(timeout=30)
-        # Navigate to replay
-        at.get("radio")[0].set_value("回放")
-        at.run(timeout=15)
-        buttons = {b.key: b for b in at.get("button")}
-        assert "load_showcase_replay" in buttons, (
-            "Showcase button must exist on empty replay page"
-        )
-
-    def _showcase_button(self, at):
-        """Find the showcase button by key."""
-        return next(b for b in at.get("button") if b.key == "load_showcase_replay")
-
-    def test_showcase_button_loads_replay(self) -> None:
-        at = AppTest.from_file(str(PROJECT_ROOT / "app.py"))
-        at.run(timeout=30)
-        at.get("radio")[0].set_value("回放")
-        at.run(timeout=15)
-        # Click showcase button
-        self._showcase_button(at).click()
-        at.run(timeout=45)
-
-        assert "selected_round" in at.session_state, (
-            "selected_round must be set after loading showcase"
-        )
-        assert "manual_replay_bundle" in at.session_state, (
-            "manual_replay_bundle must be set"
-        )
-        # Verify it's the showcase bundle path
-        assert str(at.session_state["manual_replay_bundle"]).endswith("furia-falcons-mirage"), (
-            "Should point to showcase bundle"
-        )
-
-    def test_change_match_clears_showcase(self) -> None:
-        """After '更换比赛', the showcase button reappears."""
-        at = AppTest.from_file(str(PROJECT_ROOT / "app.py"))
-        at.run(timeout=30)
-        at.get("radio")[0].set_value("回放")
-        at.run(timeout=15)
-        # Load showcase
-        self._showcase_button(at).click()
-        at.run(timeout=45)
-        # Click 更换比赛
-        btn = next(b for b in at.get("button") if b.key == "change_replay_source")
-        btn.click()
-        at.run(timeout=15)
-        at.run(timeout=15)  # second run after rerun
-
-        assert "manual_replay_bundle" not in at.session_state, (
-            "manual_replay_bundle cleared after 更换比赛"
-        )
-        # Showcase button should be back
-        btns = {b.key: b for b in at.get("button")}
-        assert "load_showcase_replay" in btns, (
-            "Showcase button must reappear after 更换比赛"
-        )
-
-
-# ═════════════════════════════════════════════════════════════════════
-# R8: Existing tests not broken
-# ═════════════════════════════════════════════════════════════════════
-
-
 class TestExistingBehavior:
-    """Existing replay and catalog behavior unaffected."""
+    """Showcase stays isolated from the team-map research catalog."""
 
     def test_available_research_profiles_unaffected(self) -> None:
         """Showcase must not increase available_research_profiles count."""
         from src.research_catalog import discover_research_profiles
         profiles = discover_research_profiles(PROJECT_ROOT / "data" / "series")
         assert all("showcase" not in p.profile_id.casefold() for p in profiles)
-
-    def test_manual_replay_still_works(self) -> None:
-        """Local corpus manual replay should still function."""
-        at = AppTest.from_file(str(PROJECT_ROOT / "app.py"))
-        at.run(timeout=30)
-        # A public clone intentionally has no local corpus; skip only in that
-        # documented state instead of swallowing arbitrary regressions.
-        if not SOURCE_DIR.is_dir():
-            pytest.skip("full local corpus is not part of the public clone")
-        load_manual_bundle(at, timeout=30)
-        assert "selected_round" in at.session_state
-        assert len(at.exception) == 0, [str(e.value) for e in at.exception]

@@ -41,21 +41,21 @@
     },
     {
       "id": "pgl-astana-2026-spirit-vs-falcons",
-      "bundle": "..\\processed\\spirit-2026-stable\\pgl-astana-2026-spirit-vs-falcons\\de_mirage",
+      "bundle": "..\\processed\\falcons-2026-karrigan\\pgl-astana-2026-spirit-vs-falcons\\de_mirage",
       "opponent": "Falcons",
       "event": "PGL Astana 2026",
       "date": "2026-05-17"
     },
     {
       "id": "iem-cologne-major-2026-stage-2-spirit-vs-9z",
-      "bundle": "..\\processed\\spirit-2026-stable\\iem-cologne-major-2026-stage-2-spirit-vs-9z\\de_mirage",
+      "bundle": "..\\processed\\iem-cologne-major-2026-corpus\\2394888\\de_mirage",
       "opponent": "9z",
       "event": "IEM Cologne Major 2026",
       "date": "2026-06-07"
     },
     {
       "id": "iem-cologne-major-2026-spirit-vs-9z",
-      "bundle": "..\\processed\\spirit-2026-stable\\iem-cologne-major-2026-spirit-vs-9z\\de_mirage",
+      "bundle": "..\\processed\\iem-cologne-major-2026-corpus\\2394986\\de_mirage",
       "opponent": "9z",
       "event": "IEM Cologne Major 2026",
       "date": "2026-06-13"

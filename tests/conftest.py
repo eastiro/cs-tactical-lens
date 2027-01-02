@@ -17,7 +17,6 @@ import json
 from pathlib import Path
 
 import pytest
-from streamlit.testing.v1 import AppTest
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 #: Bundle the app opens by default for 单场工具 / 战术模式 / 复盘报告.
@@ -95,38 +94,6 @@ requires_local_corpus = pytest.mark.skipif(
     not LOCAL_CORPUS_AVAILABLE,
     reason=(
         "需要本地完整语料（data/processed 或 data/series 中存在可加载的比赛 bundle）。"
-        "公开仓库只附带 data/showcase 轻量包；回放以外的工具页需要一个真实比赛，"
-        "重建方式见 data/showcase/README.md。"
+        "公开仓库只附带 data/showcase 轻量包；重建方式见 data/showcase/README.md。"
     ),
 )
-
-
-@pytest.fixture(scope="session")
-def loaded_app() -> AppTest:
-    """Create an AppTest and load one match via the 回放 profile selector.
-
-    This fixture is session-scoped so tests share the same loaded AppTest
-    without each re-navigating through the UI.
-    """
-    at = AppTest.from_file("app.py")
-    at.run(timeout=15)
-    for t in at.get("toggle"):
-        if t.key == "playback_mode":
-            t.set_value(False)
-            at.run(timeout=15)
-            break
-    # Navigate to 回放 and use profile→match selector
-    at.get("radio")[0].set_value("回放")
-    at.run(timeout=15)
-    # First render: profile selector appears with default
-    at.run(timeout=15)
-    # Now match list renders
-    for s in at.get("selectbox"):
-        if s.key == "replay_match_sel":
-            break
-    for b in at.get("button"):
-        if b.key == "load_manual_replay":
-            b.click()
-            at.run(timeout=30)
-            break
-    return at

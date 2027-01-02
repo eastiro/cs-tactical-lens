@@ -1,4 +1,4 @@
-name: Test
+name: CI
 
 on:
   push:
@@ -23,47 +23,60 @@ jobs:
           pip install "ruff>=0.17,<0.18"
 
       - name: Lint (ruff)
-        run: python -m ruff check app.py src scripts tests
+        run: python -m ruff check api src scripts tests
 
   test:
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        python-version: ["3.12"]
-
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Python ${{ matrix.python-version }}
+      - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: "3.12"
           cache: 'pip'
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-          pip install pytest
+          pip install pytest httpx
 
-      - name: Compile public Python code
-        run: |
-          python -m compileall -q app.py src
+      - name: Compile Python code
+        run: python -m compileall -q api src
 
-      - name: Run data-independent smoke tests
+      - name: Run unit, API, and showcase tests
         run: |
           python -m pytest -q \
             tests/test_analytics.py \
+            tests/test_api.py \
+            tests/test_dust2_executes.py \
             tests/test_economy.py \
             tests/test_map_geometry.py \
             tests/test_replay.py \
             tests/test_tactics.py \
             tests/test_team_map_comparison.py \
             tests/test_utility_efficiency.py \
-            tests/test_utility_labels.py
+            tests/test_utility_labels.py \
+            tests/test_showcase_bundle.py \
+            tests/test_v5_fixes.py
 
-      - name: Run showcase-bundle tests
-        # The committed showcase bundle is the only data CI has; tests that
-        # need the full local corpus skip themselves via tests/conftest.py.
-        run: |
-          python -m pytest -q tests/test_showcase_bundle.py
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck & build
+        run: npm run build

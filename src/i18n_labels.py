@@ -76,6 +76,9 @@ LABEL_CATALOG: dict[str, str] = {
     "混合 / 英雄枪": "Mixed / hero buy",
     "不确定": "Uncertain",
     "胜者": "Winner",
+    "high": "high",
+    "medium": "medium",
+    "low": "low",
 }
 
 #: Player document replacements.  Ordered longest-first at use time so a short

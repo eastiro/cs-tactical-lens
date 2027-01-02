@@ -38,6 +38,13 @@ class ResearchProfile:
     series_dir: Path
     match_count: int
     eligible_samples: int
+    coverage_tier: str = ""
+
+
+def canonical_team_key(team: object) -> str:
+    """Collapse display-only prefixes so one organisation is never self-compared."""
+    value = str(team).strip().casefold()
+    return value[5:] if value.startswith("team ") else value
 
 
 def _read_json(path: Path) -> dict[str, object] | None:
@@ -60,12 +67,17 @@ def _series_dir_for_manifest(manifest_path: Path) -> Path:
     return manifest_path.with_suffix("")
 
 
-def discover_research_profiles(series_root: str | Path) -> tuple[ResearchProfile, ...]:
+def discover_research_profiles(
+    series_root: str | Path,
+    *,
+    dedup_prefer_corpus: bool = False,
+) -> tuple[ResearchProfile, ...]:
     """Return only complete profiles, in a stable map/team/id order.
 
     Incomplete manifests are intentionally ignored instead of becoming empty
-    UI options.  This lets data collection progress independently without
-    making the workspace promise a comparison it cannot support yet.
+    UI options.  When ``dedup_prefer_corpus`` is True, a V4 corpus profile
+    (``iem-cologne-2026-*``) replaces an older hand-curated profile covering
+    the same ``(canonical_team_key, map)``.
     """
     root = Path(series_root)
     profiles: list[ResearchProfile] = []
@@ -93,8 +105,21 @@ def discover_research_profiles(series_root: str | Path) -> tuple[ResearchProfile
                 series_dir=series_dir,
                 match_count=_nonnegative_int(metadata.get("match_count")),
                 eligible_samples=_nonnegative_int(metadata.get("eligible_precontact_samples")),
+                coverage_tier=str(manifest.get("coverage_tier", "")).strip(),
             )
         )
+    if dedup_prefer_corpus:
+        corpus_keys = {
+            (canonical_team_key(item.team), item.map_name.casefold())
+            for item in profiles
+            if item.profile_id.startswith("iem-cologne-2026-")
+        }
+        if corpus_keys:
+            profiles = [
+                item for item in profiles
+                if item.profile_id.startswith("iem-cologne-2026-")
+                or (canonical_team_key(item.team), item.map_name.casefold()) not in corpus_keys
+            ]
     return tuple(sorted(profiles, key=lambda item: (item.map_name.lower(), item.team.lower(), item.profile_id)))
 
 

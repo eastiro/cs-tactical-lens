@@ -15,8 +15,12 @@ coverage.xml
 *.cover
 .hypothesis/
 
-# ── Streamlit ──
-.streamlit/secrets.toml
+# ── Node / Frontend build ──
+web/node_modules/
+web/dist/
+*.tsbuildinfo
+
+# ── Environment / secrets ──
 .env
 .env.*
 !.env.example
@@ -24,6 +28,8 @@ coverage.xml
 # ── Demo / 比赛数据（体积巨大，绝不提交） ──
 data/raw/
 data/processed/
+data/_tmp_demos/
+data/dust2_compact/
 *.dem
 *.rar
 *.zip

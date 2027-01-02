@@ -12,19 +12,22 @@ from typing import Literal
 import pandas as pd
 import plotly.graph_objects as go
 
+from .i18n import is_english
 from .schema import MatchData
+from .weapons import weapon_display_name
 
 EventKind = Literal["kill", "plant", "defuse", "detonate"]
 
-T_COLOR = "#F0AA3C"
-CT_COLOR = "#4DA3FF"
-SURFACE = "#0e131b"
-BORDER = "#1c2330"
-TEXT = "#e1e7ef"
-MUTED = "#78869a"
-DIM = "#4b5769"
-GREEN = "#47C97E"
-RED = "#FF5F65"
+T_COLOR = "#c99a63"
+CT_COLOR = "#7fa0c4"
+SURFACE = "#1b1c1f"
+BG = "#121316"
+BORDER = "#2a2d33"
+TEXT = "#eceef0"
+MUTED = "#9ba0a6"
+DIM = "#6d7278"
+GREEN = "#86c5ab"
+RED = "#cc7a78"
 
 
 @dataclass(frozen=True)
@@ -131,15 +134,16 @@ def survivor_curves(
 
 
 def _event_description(event: RoundTimelineEvent) -> str:
+    en = is_english()
     if event.kind == "kill":
-        weapon = f" · {event.weapon}" if event.weapon else ""
+        weapon = f" · {weapon_display_name(event.weapon, english=en)}" if event.weapon else ""
         return f"{event.actor} → {event.victim}{weapon}"
     if event.kind == "plant":
-        site = f" · {event.site} 区" if event.site else ""
-        return f"{event.actor} 下包{site}"
+        site = (f" · {event.site} site" if en else f" · {event.site} 区") if event.site else ""
+        return f"{event.actor} {'planted' if en else '下包'}{site}"
     if event.kind == "defuse":
-        return f"{event.actor} 拆包成功"
-    return "C4 爆炸"
+        return f"{event.actor} {'defused' if en else '拆包成功'}"
+    return "C4 detonated" if en else "C4 爆炸"
 
 
 def render_round_timeline(
@@ -150,11 +154,16 @@ def render_round_timeline(
     height: int = 270,
 ) -> go.Figure:
     """Render alive-count curves and clickable event points."""
+    en = is_english()
     end = max(float(end_second), max((event.seconds for event in events), default=0.0), 10.0)
     t_curve, ct_curve = survivor_curves(events, end_second=end)
     fig = go.Figure()
 
-    for name, curve, color in (("T 存活", t_curve, T_COLOR), ("CT 存活", ct_curve, CT_COLOR)):
+    t_label = "T alive" if en else "T 存活"
+    ct_label = "CT alive" if en else "CT 存活"
+    sec_unit = "s" if en else " 秒"
+    alive_unit = "" if en else " 人"
+    for name, curve, color in ((t_label, t_curve, T_COLOR), (ct_label, ct_curve, CT_COLOR)):
         fig.add_trace(
             go.Scatter(
                 x=[point[0] for point in curve],
@@ -162,7 +171,7 @@ def render_round_timeline(
                 mode="lines",
                 name=name,
                 line=dict(color=color, width=3, shape="hv"),
-                hovertemplate=f"<b>{name}</b>：%{{y}} 人<br>%{{x:.2f}} 秒<extra></extra>",
+                hovertemplate=f"<b>{name}</b>: %{{y}}{alive_unit}<br>%{{x:.2f}}{sec_unit}<extra></extra>",
             )
         )
 
@@ -200,60 +209,62 @@ def render_round_timeline(
             bomb_custom.append([event.seconds, _event_description(event)])
 
     if kill_x:
+        kill_name = "Kill" if en else "击杀"
         fig.add_trace(
             go.Scatter(
                 x=kill_x,
                 y=kill_y,
                 mode="markers",
-                name="击杀",
-                marker=dict(size=12, color=kill_colors, symbol="diamond", line=dict(width=1, color="#080b0f")),
+                name=kill_name,
+                marker=dict(size=11, color=kill_colors, symbol="diamond", line=dict(width=1, color=BG)),
                 customdata=kill_custom,
-                hovertemplate="<b>击杀</b><br>%{customdata[1]}<br>%{x:.2f} 秒<extra></extra>",
+                hovertemplate=f"<b>{kill_name}</b><br>%{{customdata[1]}}<br>%{{x:.2f}}{sec_unit}<extra></extra>",
             )
         )
     if bomb_x:
+        bomb_name = "Bomb event" if en else "炸弹事件"
         fig.add_trace(
             go.Scatter(
                 x=bomb_x,
                 y=bomb_y,
                 mode="markers",
-                name="炸弹事件",
-                marker=dict(size=15, color=bomb_colors, symbol=bomb_symbols, line=dict(width=1, color="#080b0f")),
+                name=bomb_name,
+                marker=dict(size=14, color=bomb_colors, symbol=bomb_symbols, line=dict(width=1, color=BG)),
                 customdata=bomb_custom,
-                hovertemplate="<b>炸弹事件</b><br>%{customdata[1]}<br>%{x:.2f} 秒<extra></extra>",
+                hovertemplate=f"<b>{bomb_name}</b><br>%{{customdata[1]}}<br>%{{x:.2f}}{sec_unit}<extra></extra>",
             )
         )
 
     if selected_second is not None and 0 <= selected_second <= end:
         fig.add_vline(
             x=float(selected_second),
-            line=dict(color="#eef3f8", width=1.5, dash="dot"),
+            line=dict(color=TEXT, width=1.5, dash="dot"),
             opacity=0.55,
         )
 
     fig.update_layout(
         height=height,
         margin=dict(l=42, r=18, t=28, b=42),
-        paper_bgcolor="#080b0f",
+        paper_bgcolor=BG,
         plot_bgcolor=SURFACE,
         font=dict(family="Inter, sans-serif", size=12, color=TEXT),
         hovermode="closest",
         dragmode=False,
         legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="right", x=1, font=dict(color=MUTED, size=11)),
         xaxis=dict(
-            title=dict(text="回合经过时间（秒）", font=dict(color=MUTED, size=11)),
+            title=dict(text="Elapsed round time (s)" if en else "回合经过时间（秒）", font=dict(color=MUTED, size=11)),
             range=[0, end],
             tickfont=dict(color=DIM, size=10),
-            gridcolor="#1a212c",
+            gridcolor=BORDER,
             zeroline=False,
             dtick=10,
         ),
         yaxis=dict(
-            title=dict(text="存活人数", font=dict(color=MUTED, size=11)),
+            title=dict(text="Players alive" if en else "存活人数", font=dict(color=MUTED, size=11)),
             range=[-0.25, 6.1],
             tickvals=[0, 1, 2, 3, 4, 5],
             tickfont=dict(color=DIM, size=10),
-            gridcolor="#1a212c",
+            gridcolor=BORDER,
             zeroline=False,
         ),
     )

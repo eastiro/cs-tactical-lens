@@ -22,6 +22,11 @@ PROFILE_COLUMNS = [
 ]
 
 
+ALL_ECONOMY_SENTINELS = frozenset({"all", "__all__", "全部经济状态"})
+BOTH_TEAMS_SENTINELS = frozenset({"两队", "both", "__both__", "all", "__all__"})
+ALL_FORMATIONS_SENTINELS = frozenset({"全部结构", "all", "__all__"})
+
+
 def _eligible(samples: pd.DataFrame, side: str, economy: str | None = None) -> pd.DataFrame:
     """Return a defensive copy of one side's eligible samples."""
     if samples.empty:
@@ -31,9 +36,30 @@ def _eligible(samples: pd.DataFrame, side: str, economy: str | None = None) -> p
     if eligible.dtype != bool:
         eligible = eligible.astype(str).str.strip().str.lower().eq("true")
     result = result.loc[eligible & result["formation"].notna()].copy()
-    if economy and economy not in {"全部经济状态", "all"} and "economy_label" in result:
+    if economy and economy not in ALL_ECONOMY_SENTINELS and "economy_label" in result:
         result = result.loc[result["economy_label"].eq(economy)]
     return result
+
+
+def economy_breakdown(
+    team_samples: dict[str, pd.DataFrame],
+    side: str,
+    economy_keys: Iterable[str],
+) -> dict[str, dict[str, int]]:
+    """Count eligible samples per team for each economy state.
+
+    Lets the workspace show sample counts on every economy chip before the user
+    clicks into an empty filter.
+    """
+    counts: dict[str, dict[str, int]] = {}
+    keys = list(economy_keys)
+    for key in ["all", *keys]:
+        per_team: dict[str, int] = {}
+        for team_name, samples in team_samples.items():
+            eff = None if key == "all" else key
+            per_team[team_name] = int(len(_eligible(samples, side, eff)))
+        counts[key] = per_team
+    return counts
 
 
 def opening_profile_for_comparison(
@@ -135,16 +161,21 @@ def comparison_evidence(
     formation: str | None = None,
     team: str | None = None,
     economy: str | None = None,
-    limit: int = 40,
+    opponent: str | None = None,
+    query: str = "",
+    max_contact_second: float | None = None,
+    limit: int | None = 40,
 ) -> pd.DataFrame:
     """Return concrete match/round evidence rows for the comparison table."""
     frames: list[pd.DataFrame] = []
     for team_name, samples in team_samples.items():
-        if team and team != "两队" and team_name != team:
+        if team and team not in BOTH_TEAMS_SENTINELS and team_name != team:
             continue
         eligible = _eligible(samples, side, economy)
-        if formation and formation != "全部结构":
+        if formation and formation not in ALL_FORMATIONS_SENTINELS:
             eligible = eligible.loc[eligible["formation"].eq(formation)]
+        if opponent and opponent not in {"__all__", "all", "全部对手"} and "opponent" in eligible:
+            eligible = eligible.loc[eligible["opponent"].astype(str).eq(opponent)]
         if eligible.empty:
             continue
         evidence = eligible.assign(team=team_name).copy()
@@ -160,10 +191,34 @@ def comparison_evidence(
         "formation",
         "contact_second",
         "match_id",
+        "economy_label",
+        "economy_confidence",
     ]
     if not frames:
         return pd.DataFrame(columns=columns)
     result = pd.concat(frames, ignore_index=True)
     result["contact_second"] = pd.to_numeric(result["contact_second"], errors="coerce")
+    for col in ("economy_label", "economy_confidence"):
+        if col not in result.columns:
+            result[col] = ""
+    if max_contact_second is not None:
+        result = result.loc[
+            result["contact_second"].isna() | result["contact_second"].le(float(max_contact_second))
+        ]
+    tokens = [tok for tok in str(query).casefold().split() if tok]
+    if tokens:
+        blob = (
+            result["team"].fillna("").astype(str)
+            + " " + result["event"].fillna("").astype(str)
+            + " " + result["opponent"].fillna("").astype(str)
+            + " " + result["date"].fillna("").astype(str)
+            + " R" + result["round"].fillna("").astype(str)
+        ).str.casefold()
+        mask = pd.Series(True, index=result.index)
+        for tok in tokens:
+            mask = mask & blob.str.contains(tok, regex=False)
+        result = result.loc[mask]
     result = result.sort_values(["date", "team", "match_id", "round"])
-    return result.head(max(1, int(limit)))[columns].reset_index(drop=True)
+    if limit is not None:
+        result = result.head(max(1, int(limit)))
+    return result[columns].reset_index(drop=True)
