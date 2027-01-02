@@ -183,7 +183,7 @@ def test_dust2_api_endpoints_if_index_present():
     assert len(pkgs) == 7
     assert len({p["key"] for p in pkgs}) == len(pkgs)
     assert all(not p["small_sample"] for p in pkgs)
-    ex = pkgs[0]["examples"][0]
+    assert len(pkgs[0]["examples"]) > 0
 
     r_tells = client.get("/api/dust2/tells?target=SITE_B")
     assert r_tells.status_code == 200
@@ -191,6 +191,24 @@ def test_dust2_api_endpoints_if_index_present():
     assert t_payload["lead_gap_seconds"] == 8.0
     assert t_payload["selected"]["n_positives"] > 0
     assert all(r["feature"] in TELL_META for r in t_payload["selected"]["tells"])
+
+
+def test_dust2_compact_endpoints_if_present():
+    from pathlib import Path
+
+    from fastapi.testclient import TestClient
+
+    from api.main import app
+
+    idx = Path("data/dust2_index/summary.json")
+    compact_dir = Path("data/dust2_compact")
+    if not idx.is_file() or not compact_dir.is_dir() or not any(compact_dir.glob("*/meta.json")):
+        pytest.skip("data/dust2_compact not present in CI")
+
+    client = TestClient(app)
+    pkgs = client.get("/api/dust2/packages?team=__ALL__").json()["items"]
+    ex = pkgs[0]["examples"][0]
+    t_payload = client.get("/api/dust2/tells?target=SITE_B").json()
 
     top_feat = t_payload["selected"]["tells"][0]["feature"]
     r_vis = client.get(f"/api/dust2/tell-visual?target=SITE_B&feature={top_feat}")
