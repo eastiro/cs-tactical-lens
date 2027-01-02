@@ -72,5 +72,8 @@ export function fetchRoundReplay(
 }
 
 export function radarUrl(mapName: string): string {
+  if (import.meta.env.VITE_STATIC_MODE === '1') {
+    return `${import.meta.env.BASE_URL}maps/${mapName}.png`;
+  }
   return `/api/maps/${mapName}.png`;
 }
